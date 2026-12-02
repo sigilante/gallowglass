@@ -16,6 +16,8 @@ import os
 import sys
 import unittest
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.plan import A, P, L, N, evaluate, is_nat, is_app, is_pin, is_law
@@ -380,6 +382,57 @@ let main : Nat
   = run (handle go { | return vv → vv | op aa kk → kk (RStop 7) })
 """
         self.assertEqual(run(top_val), 7)
+
+
+class TestSelfReferenceSealing(unittest.TestCase):
+    """Further cases fixed by sealing a law's self-reference as an ordinary
+    local (`_seal_self`, PR #112).  Each failed on the parent commit: a local
+    sharing the function's short name was compiled as a self-reference, and a
+    self-call from a lifted sub-law was an unbound variable."""
+
+    EFF = """
+eff E { op : Nat → Resp }
+type Resp = | RStop Nat | RGo Nat
+"""
+    HANDLER = """{ | return vv → vv
+      | op aa kk → match aa { | 0 → kk (RGo 1) | nn → kk (RStop 42) } }"""
+
+    def run_main(self, src):
+        return bevaluate(compile_via_bootstrap(src)['Test.main'])
+
+    def test_param_named_like_function_is_the_param(self):
+        src = "let fnc : Nat → Nat → Nat = λ aa fnc → fnc\nlet main : Nat = fnc 1 2"
+        self.assertEqual(self.run_main(src), 2)
+
+    def test_let_local_named_like_function_is_the_local(self):
+        src = "let fnc : Nat → Nat = λ nn → let fnc = 7 in fnc\nlet main : Nat = fnc 3"
+        self.assertEqual(self.run_main(src), 7)
+
+    def test_self_call_from_let_bound_lambda(self):
+        src = ("let fnc : Nat → Nat = λ nn →\n"
+               "  let gg = (λ mm → match mm { | 0 → 5 | kk → fnc kk }) in gg nn\n"
+               "let main : Nat = fnc 3")
+        self.assertEqual(self.run_main(src), 5)
+
+    def test_self_call_after_effect_in_lifted_lambda(self):
+        src = self.EFF + (
+            "let lp : Nat → Nat = λ st → (λ s2 → (resp ← op s2 in\n"
+            "  match resp { | RStop vv → pure vv | RGo aa → lp aa })) st\n"
+            "let main : Nat = run (handle (lp 0) " + self.HANDLER + ")")
+        self.assertEqual(self.run_main(src), 42)
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "Mutual recursion through an effect continuation is not yet supported: "
+        "the result is an unreduced PLAN term, identical before and after "
+        "PR #112."))
+    def test_mutual_recursion_through_effect(self):
+        src = self.EFF + """
+let ping : Nat → Nat = λ st → (resp ← op st in
+  match resp { | RStop vv → pure vv | RGo aa → pong aa })
+let pong : Nat → Nat = λ st → (resp ← op st in
+  match resp { | RStop vv → pure vv | RGo aa → ping aa })
+let main : Nat = run (handle (ping 0) """ + self.HANDLER + ")"
+        self.assertEqual(self.run_main(src), 42)
 
 
 # ---------------------------------------------------------------------------
