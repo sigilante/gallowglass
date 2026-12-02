@@ -882,3 +882,37 @@ encode the binding name verbatim, so the collision risk is negligible.
 If the limitation bites in practice, the fix is to wire `BPLAN.Equal`
 through bplan_deps + scope + sanity tests and swap
 `cg_find_first_fq_for_law` to use it for the inner predicate.
+
+## Self-reference as an ordinary local (v1.0.1, PR #112)
+
+A law refers to itself as `N(0)`. Until v1.0.1 the bootstrap resolved that
+reference by a path separate from ordinary variables: `_compile_var`
+compared the referenced name against `env.self_ref_name`, and every site
+that built a fresh sub-law had to thread self through by hand. The sites
+that did not, chiefly the `do`-continuation built after an effect, compiled
+a recursive call into a call to the continuation itself. The comparison also
+matched on short name alone, so a parameter or local named like its
+function, or a same-named global in another module, was taken for self.
+
+`_seal_self` (and `cg_seal_self` in `Compiler.gls`) binds self as an
+ordinary local at slot 0 once the law's parameters are bound, and clears
+`self_ref_name`. Self then reaches every sub-law through the generic
+free-variable capture path, so no sub-law builder needs to know about it.
+`setdefault` lets a same-named parameter win. Arity-0 values are left
+alone: there, self is the global pin.
+
+**The PinId cost.** Lifted sub-laws used to receive self as their first
+captured argument; they now receive it in name order with the other free
+variables. The programs compute the same values, but the compiled laws
+differ, so PinIds change for every recursive function whose self-call sits
+in a lifted sub-law: 62 of the 125 Core prelude pins, including
+`Core.List.map`, `foldr`, `filter` and `Core.Nat.add`, and the instances that
+depend on them. SPEC §13 makes the prelude's PinId part of the spec, so the
+change ships as v1.0.1 rather than silently inside v1.0.0. Nothing in the
+repository keys on these PinIds (BPLAN jets match by object identity, and
+the tracked `prelude/manifest/*.json` were already stale), so no other
+artefact needed regenerating beyond `compiler/dist/`.
+
+Keeping self first would have preserved the old PinIds, but only by
+restoring a special case in the capture path, which is the design that
+produced the bug. Known gaps that remain are listed under AUDIT.md D11.

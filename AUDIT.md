@@ -505,6 +505,41 @@ so future sessions can pick up where the current one stopped.)
       `test_same_constructor_literal_field_collapses` in
       `tests/reaver/test_selfhost.py`.
 
+- [x] **D10. A law's self-reference was resolved outside the
+      free-variable capture path.** A recursive call inside a sub-law the
+      compiler builds for itself (a `do`-continuation after an effect, a
+      let-bound or lifted lambda) either compiled to a call to the sub-law
+      instead of the function, returning an unreduced term, or failed with
+      `unbound variable`. The same short-name check also treated a
+      parameter or local sharing the function's name, and a same-named
+      global in another module (`B.size` calling `A.size`), as
+      self-references; the last recursed forever. `_seal_self` in
+      `bootstrap/codegen.py` and `cg_seal_self` in `compiler/src/Compiler.gls`
+      now bind self as an ordinary local at slot 0. Contributed in PR #112.
+      Regression tests: `test_recursive_self_call_through_effect` and
+      `TestSelfReferenceSealing` in `tests/compiler/test_m12_effects.py`.
+      Compiled output changes for recursive functions whose self-call sits
+      in a lifted sub-law, since self is now captured in name order with
+      the other free variables: 62 of 125 prelude PinIds change. See
+      `DECISIONS.md §"Self-reference as an ordinary local"`.
+
+- [ ] **D11. Known gaps left by D10.**
+      (a) Mutual recursion through an effect continuation (`ping` and
+      `pong` each calling the other after `op`) still returns an unreduced
+      term, as it did before D10. Pinned as a strict xfail,
+      `TestSelfReferenceSealing::test_mutual_recursion_through_effect`.
+      A forward reference to an SCC sibling from a `do`-continuation is a
+      `CodegenError: unbound variable`.
+      (b) The self-hosting compiler's half of D10 (`cg_seal_self`) is not
+      tested on the effect programs that motivated it. Phase H shows the
+      two compilers agree on `Compiler.gls`, which uses no effects; in the
+      BPLAN harness the two already emit different law bodies for effect
+      programs, before and after D10. Effect lowering in `Compiler.gls`
+      is unchecked against Python.
+      (c) A `fix` inside a named function cannot see the enclosing
+      function's locals or the function itself (`_compile_fix` builds a
+      fresh `Env`); unchanged by D10.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,

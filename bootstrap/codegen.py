@@ -1593,6 +1593,9 @@ class Compiler:
         is a global pin.  `setdefault` lets a same-named parameter win."""
         if env.self_ref_name and env.arity > 0:
             env.locals.setdefault(env.self_ref_name, 0)
+            # Defensive: scope resolution fully qualifies global references,
+            # and no current test depends on the short-name binding.  It
+            # mirrors the lifting paths below and `cg_seal_self` in Compiler.gls.
             env.locals.setdefault(env.self_ref_name.split('.')[-1], 0)
             env.self_ref_name = ''
 

@@ -338,8 +338,10 @@ let main : Nat
         ordinary local at slot 0:
           - a top-level recursive function,
           - a local `fix λ self → …`.
-        And the negative case (no over-capture):
-          - a top-level recursive *value* (arity 0, self is a global pin).
+        And a smoke check that a top-level recursive *value* (arity 0, self
+        is a global pin) still compiles and runs.  It cannot detect
+        over-capture: arity-0 values never reach `_seal_self`, and the
+        handler answers `RStop` so the recursive branch is not taken.
 
         Values ride on constructor payloads / literals (no predecessor-binding
         `nn` arm) so each expected result is unambiguous.
@@ -373,8 +375,8 @@ let main : Nat
 """
         self.assertEqual(run(fix_fn), 42)
 
-        # top-level recursive value (arity 0): self is a global pin, not N(0);
-        # must compile without over-capturing a self slot → 7
+        # top-level recursive value (arity 0): self is a global pin, not N(0).
+        # Smoke check only (see docstring) → 7
         top_val = prelude + """
 let go : Nat
   = (resp ← op 0 in match resp { | RStop vv → pure vv | RGo aa → go })
@@ -420,6 +422,29 @@ type Resp = | RStop Nat | RGo Nat
             "  match resp { | RStop vv → pure vv | RGo aa → lp aa })) st\n"
             "let main : Nat = run (handle (lp 0) " + self.HANDLER + ")")
         self.assertEqual(self.run_main(src), 42)
+
+    def test_same_short_name_global_in_other_module_is_not_self(self):
+        # On the parent commit, `B.size` calling `A.size` matched on short
+        # name and recursed into itself forever.
+        from bootstrap.build import build_modules
+        compiled = build_modules([
+            ('A', "let size : Nat → Nat = λ nn → 9"),
+            ('B', "let size : Nat → Nat = λ nn → A.size nn\n"
+                  "let main : Nat = size 1"),
+        ])
+        # Bound the evaluation so a regression fails instead of hanging.
+        import signal
+
+        def _timeout(signum, frame):
+            raise TimeoutError("B.size recursed into itself instead of A.size")
+
+        previous = signal.signal(signal.SIGALRM, _timeout)
+        signal.alarm(20)
+        try:
+            self.assertEqual(bevaluate(compiled['B.main']), 9)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
 
     @pytest.mark.xfail(strict=True, reason=(
         "Mutual recursion through an effect continuation is not yet supported: "

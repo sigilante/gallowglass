@@ -12,7 +12,7 @@
   },
   "produced_by": {
     "tool": "bootstrap/codegen.py (Python)",
-    "version": "v1.0.0-rc4-pre",
+    "version": "v1.0.1",
     "date": "2026-12-02",
     "command": "python3 -c 'from bootstrap... emit_program(compile_program(resolve(parse(lex(src))...)))'"
   },

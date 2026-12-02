@@ -1,7 +1,7 @@
 # Gallowglass Roadmap
 
-**Last updated:** 2026-06-26
-**Current status:** v1.0.0. All rc4 blockers closed; D9 (same-constructor literal-field collapse pass ported to Compiler.gls) closed in the same session. Phase G ✅, Phase H ✅. Zero xfails in the self-host test suite (37/37 G3 byte-identity tests pass). The two remaining xfails in `tests/bootstrap/test_typecheck.py` are intentional strict-xfail B5 gates for unenforced `Abort`/`External` invariants — not self-host gaps.
+**Last updated:** 2026-12-02
+**Current status:** v1.0.1 (self-reference codegen fix, PR #112; changes prelude PinIds — see `DECISIONS.md §"Self-reference as an ordinary local"`). v1.0.0: All rc4 blockers closed; D9 (same-constructor literal-field collapse pass ported to Compiler.gls) closed in the same session. Phase G ✅, Phase H ✅. Zero xfails in the self-host test suite (37/37 G3 byte-identity tests pass). The two remaining xfails in `tests/bootstrap/test_typecheck.py` are intentional strict-xfail B5 gates for unenforced `Abort`/`External` invariants — not self-host gaps.
 
 This document is the delivery plan: what ships in what order and why. The *what* of each feature is in `SPEC.md` and the `spec/` documents. The *why* of ordering decisions is in `DECISIONS.md`.
 
