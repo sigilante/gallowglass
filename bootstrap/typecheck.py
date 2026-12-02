@@ -6,7 +6,12 @@ Implements Algorithm W (Hindley-Milner) with:
   - Let-generalization at top-level declarations
   - Monomorphic local let bindings
   - Single-parameter typeclass instance existence checking
-  - Effect rows parsed but completely ignored
+  - Effect rows: annotated rows become TComp/TRow types and are unified
+    (closed vs open rows, row-variable tails, generalisation of row
+    variables); `handle` arms are type-checked; a closed row (`{}`,
+    `{IO}`) rejects effects missing from it.  An annotation with no row
+    is NOT enforced as pure: `Nat → Nat` may perform an effect (spec
+    E0003; AUDIT.md D12).  Abort/External are not enforced (AUDIT.md B5).
 
 Public API:
     typecheck(program, scope_env, module, filename) -> TypeEnv
@@ -452,7 +457,8 @@ class TypeChecker:
             self.unify(t1.ty, t2.ty, loc)
             return
         # Permissive: TComp vs plain type — extract the value type only.
-        # Effects in non-handle positions are not enforced in the bootstrap.
+        # This drops the row, which is why a row-less annotation such as
+        # `Nat → Nat` is not enforced as pure (AUDIT.md D12).
         if isinstance(t1, TComp) and not isinstance(t2, TComp):
             self.unify(t1.ty, t2, loc)
             return
@@ -650,7 +656,7 @@ class TypeChecker:
         """Convert an AST type to an internal monotype.
 
         bound: maps type-variable name -> TBound or TMeta
-        Effect rows are silently ignored.
+        Effect rows become TComp/TRow (see the module docstring).
         """
         if ty is None:
             return self.fresh()

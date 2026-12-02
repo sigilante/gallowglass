@@ -540,6 +540,23 @@ so future sessions can pick up where the current one stopped.)
       function's locals or the function itself (`_compile_fix` builds a
       fresh `Env`); unchanged by D10.
 
+- [ ] **D12. An annotation without an effect row is not enforced as
+      pure.** Closed rows are enforced: `Nat → {} Nat` or `Nat → {Other}
+      Nat` performing `tick` is rejected with `closed effect row missing:
+      Counter`. But `unify` treats a computation type against a plain type
+      permissively (`typecheck.py`, "TComp vs plain type"), dropping the
+      row, so `let leak : Nat → Nat = λ nn → tick nn` is accepted, as is a
+      `Nat → Nat` function calling another that performs `Counter`. The
+      spec says absence of a row means pure; `spec/05-type-system.md`
+      defines the missing check as E0003. Unannotated functions are
+      inferred with the effect in an open row, which is sound but leaves
+      nothing to force a handler. B5's `External` gate is one instance of
+      this gap. Strict-xfail gate:
+      `test_d12_unhandled_effect_in_pure_function_is_rejected` in
+      `tests/bootstrap/test_typecheck.py`. Until it lands, "effects are
+      always locally visible in type signatures" is a design rule the
+      compiler does not enforce.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,

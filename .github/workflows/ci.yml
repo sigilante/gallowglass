@@ -54,7 +54,9 @@ jobs:
   # Three parallel jobs against vendor/reaver's plan-assembler:
   #   - smoke        : minimal end-to-end fixtures (test_smoke.py +
   #                    RPLAN I/O + the repl_calc demo)
-  #   - selfhost     : Phase G byte-identity gate (test_selfhost.py)
+  #   - selfhost     : Phase G byte-identity gate (test_selfhost.py); the
+  #                    Phase H compile-self test skips here and runs in
+  #                    compile-self.yml
   #   - differential : harness ≡ Reaver fixtures (test_differential.py)
   # Same Nix + plan-assembler setup; the actions/cache step lets the second
   # job hit the warm Nix store rather than rebuilding GHC from scratch.

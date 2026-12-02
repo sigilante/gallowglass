@@ -337,7 +337,7 @@ the VM's virtualization supervisor.
 ## 7. Compilation Target
 
 Gallowglass compiles to PLAN — a minimal graph-reduction VM with four
-constructors and five opcodes:
+constructors and three opcodes:
 
 | Constructor  | Syntax   | Description                    |
 |-------------|----------|--------------------------------|
@@ -346,13 +346,15 @@ constructors and five opcodes:
 | App         | `(f g)`  | Function application           |
 | Nat         | `@n`     | Natural number                 |
 
-| Opcode | Name   | Operation                           |
-|--------|--------|-------------------------------------|
-| 0      | Pin    | Content-address a value             |
-| 1      | Law    | Construct a law                     |
-| 2      | Inc    | Increment a nat                     |
-| 3      | Case_  | Pattern match (nat zero/succ, app)  |
-| 4      | Force  | Force evaluation to WHNF            |
+| Opcode | Name   | Arity | Operation                                   |
+|--------|--------|-------|---------------------------------------------|
+| 0      | Pin    | 1     | Content-address and pin a value             |
+| 1      | Law    | 3     | Construct a named law                       |
+| 2      | Elim   | 6     | Dispatch on constructor (pin, law, app, nat zero/succ) |
+
+Increment, force, arithmetic and introspection are BPLAN named primitives,
+dispatched by name and arity rather than by opcode. See `SPEC.md §2.1` and
+`bootstrap/bplan_deps.py`.
 
 Hash algorithm: BLAKE3-256 everywhere. No exceptions.
 
