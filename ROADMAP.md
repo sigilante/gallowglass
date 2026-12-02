@@ -1,7 +1,7 @@
 # Gallowglass Roadmap
 
 **Last updated:** 2026-12-02
-**Current status:** v1.0.1 (self-reference codegen fix, PR #112; changes prelude PinIds — see `DECISIONS.md §"Self-reference as an ordinary local"`). v1.0.0: All rc4 blockers closed; D9 (same-constructor literal-field collapse pass ported to Compiler.gls) closed in the same session. Phase G ✅, Phase H ✅. Zero xfails in the self-host test suite (37/37 G3 byte-identity tests pass). The two remaining xfails in `tests/bootstrap/test_typecheck.py` are intentional strict-xfail B5 gates for unenforced `Abort`/`External` invariants — not self-host gaps.
+**Current status:** v1.0.1 (self-reference codegen fix, PR #112; changes prelude PinIds — see `DECISIONS.md §"Self-reference as an ordinary local"`). v1.0.0: All rc4 blockers closed; D9 (same-constructor literal-field collapse pass ported to Compiler.gls) closed in the same session. Phase G ✅, Phase H ✅. Zero xfails in the self-host test suite (37/37 G3 byte-identity tests pass). The three xfails in `tests/bootstrap/test_typecheck.py` are intentional strict-xfail gates: two for B5 (`Abort`/`External`) and one for D12 (row-less annotations not enforced as pure) — not self-host gaps.
 
 This document is the delivery plan: what ships in what order and why. The *what* of each feature is in `SPEC.md` and the `spec/` documents. The *why* of ordering decisions is in `DECISIONS.md`.
 
@@ -648,6 +648,11 @@ Acceptance criteria — all met:
 - Effect handlers, typeclasses, and mutual recursion all working and self-hosted ✅
   (self-host produces byte-identical output to the Python bootstrap for every
   single-file restricted-dialect program — 37/37 G3 tests pass, 0 xfails)
+  *Caveats found after 1.0 (AUDIT.md D11):* mutual recursion through an effect
+  continuation does not work in either compiler, and outside the G3 fixtures
+  the two compilers emit different law bodies for effect programs in the BPLAN
+  harness. "Every single-file program" holds for the G3 fixture set and
+  `Compiler.gls`, not for effect programs in general.
 - Prelude published as pinned DAG; user programs reference pins, not inlined defs (M16) ✅
 - Glass IR emission for prelude with round-trip verification (M17) ✅
 - CI passes: Python harness + Reaver self-host byte-identity gate ✅
@@ -875,14 +880,18 @@ the 1.0 acceptance criterion that's been outstanding since alpha.
 
 ## Phase H — Compile-self fixed point
 
-**Status:** in progress. Successor to Phase G.
+**Status:** complete (v1.0.0). Successor to Phase G. The deliverables
+below are kept as a record of how the gate was reached.
 **Acceptance:** for `S = compiler/src/Compiler.gls`, the diff
 
   python_bootstrap(S)  ==  reaver_hosted_compiler(S)
 
-is byte-identical.  Gate test: a `TestPhaseHFixedPoint` class in
-`tests/reaver/test_selfhost.py`, plus a CI matrix entry that runs
-`tools/selfcompile.py compiler/src/Compiler.gls`.
+is byte-identical.  Gate test: `TestPhaseHFixedPoint` in
+`tests/reaver/test_selfhost.py`, which skips unless
+`GALLOWGLASS_RUN_COMPILE_SELF=1`.  CI runs it from
+`.github/workflows/compile-self.yml` on changes to the compiler, the
+bootstrap or the seed, weekly, and on demand; the job fails if the test
+skips.
 
 ### Why this is a separate arc
 
@@ -911,7 +920,7 @@ the paths a real `Compiler.gls` compile would hit.
   `Compiler.gls::emit_pval_dispatch` / `emit_bval_dispatch`, mirroring
   the Python `emit_pla.py::emit_top` rule.
 
-### Concrete deliverables remaining
+### Deliverables (all done)
 
 1. **~~Op2/Elim BPLAN-66 dispatch wrap + trampoline.~~**  Done in commit
    `65efbc4`.  `cg_build_op2` and `cg_build_reflect_dispatch` now emit
@@ -955,6 +964,7 @@ the paths a real `Compiler.gls` compile would hit.
    `python3 tools/selfcompile.py compiler/src/Compiler.gls` should
    succeed.  At that point: lift it into
    `TestPhaseHFixedPoint::test_compile_self` and add a CI matrix entry.
+   *Done: the gate runs in its own slow workflow, `compile-self.yml`.*
    Expected runtime under Reaver without jets is hours — the test will
    need a long timeout and a separate slow-CI lane, or we ship a jet
    layer first (see Risk surface below).
@@ -969,7 +979,9 @@ the paths a real `Compiler.gls` compile would hit.
   is a legal invocation — but it does mean Phase H's gate doesn't fit
   in a normal CI matrix.  Options when we land: a separate slow-CI
   job, a nightly run, or a `--sample` mode that compiles a prefix of
-  `Compiler.gls` and pins those bytes.
+  `Compiler.gls` and pins those bytes.  *Resolved: the run takes 45–65
+  minutes and lives in a separate path-filtered, weekly workflow,
+  `.github/workflows/compile-self.yml`.*
 - **Self-host codegen drift.**  ✅ Closed (D9).  The same-constructor
   literal-field collapse pass is now in both `bootstrap/codegen.py`
   and `compiler/src/Compiler.gls` (`cg_collapse_same_tag_arms`).
@@ -980,7 +992,7 @@ the paths a real `Compiler.gls` compile would hit.
   ~1 s minimum).  Stay under ~20 fixtures total, or restructure into a
   parametrised test that shares one compile.
 
-### Estimated effort
+### Estimated effort (historical)
 
 #1 alone: 1–2 days of focused codegen work plus regression fallout.
 #2 alone: similar.  #3 is incremental, ~1 fixture per hour once #1 and

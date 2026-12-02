@@ -116,11 +116,14 @@ def _run_compiler(stdin_bytes: bytes, *, function: str = 'Compiler_main_reaver',
             cmd = ['cabal', 'run', '-v0', 'plan-assembler', '--',
                    tmpdir, 'compiler', function, arg]
 
-        _4GB = 4 * 1024 ** 3
+        # Address-space cap for the Reaver subprocess tree (default 4 GiB).
+        # GALLOWGLASS_RLIMIT_AS_GB raises it for long runs such as the
+        # compile-self gate.  macOS largely ignores RLIMIT_AS; Linux enforces it.
+        _cap = int(os.environ.get('GALLOWGLASS_RLIMIT_AS_GB', '4')) * 1024 ** 3
 
         def _limit():
             try:
-                resource.setrlimit(resource.RLIMIT_AS, (_4GB, _4GB))
+                resource.setrlimit(resource.RLIMIT_AS, (_cap, _cap))
             except (ValueError, resource.error):
                 pass  # platform may not support AS limit; best-effort
 
@@ -1141,7 +1144,7 @@ class TestPhaseG3ByteIdentity(unittest.TestCase):
 @requires_reaver
 @unittest.skipUnless(
     os.environ.get('GALLOWGLASS_RUN_COMPILE_SELF') == '1',
-    'compile-self fixed-point gate is slow (~20-25 min under Reaver, '
+    'compile-self fixed-point gate is slow (~45-65 min under Reaver, '
     'no jets); set GALLOWGLASS_RUN_COMPILE_SELF=1 to run it.',
 )
 class TestPhaseHFixedPoint(unittest.TestCase):
@@ -1155,7 +1158,7 @@ class TestPhaseHFixedPoint(unittest.TestCase):
     Python bootstrap.
 
     Gated behind ``GALLOWGLASS_RUN_COMPILE_SELF=1`` because the run
-    takes ~20-25 minutes under Reaver (no jet substrate for arithmetic
+    takes ~45-65 minutes under Reaver (no jet substrate for arithmetic
     yet — post-1.0).  CI and slow-suites should set the var; default
     pytest runs skip it.
     """

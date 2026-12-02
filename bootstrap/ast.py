@@ -65,7 +65,8 @@ class TyForall:
 
 @dataclass
 class TyEffect:
-    """Effect-annotated type: {IO, Exn E | r} T. Parsed but not checked."""
+    """Effect-annotated type: {IO, Exn E | r} T. Unified by the type checker;
+    a row-less annotation is not enforced as pure (AUDIT.md D12)."""
     row: Any    # EffRow (list of EffEntry, optional row var)
     ty: Any     # Type
     loc: Loc

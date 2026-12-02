@@ -642,7 +642,7 @@ class Resolver:
                 fq = self._resolve_qname(ty.name)
                 return TyCon(QualName(fq.split('.'), ty.name.loc), ty.loc)
             except ScopeError:
-                # Effect rows are not checked in the bootstrap — be lenient
+                # Effect rows are only partly checked in the bootstrap — be lenient
                 # with unresolved type constructors (they may be effect names
                 # from prelude modules not yet compiled).
                 return ty

@@ -121,7 +121,7 @@ ASCII alternatives are normalized to Unicode at the lexer — never appear post-
 ### Effect System
 - `Abort` is NOT in any effect row. It is unhandleable, propagates to the VM's virtualization supervisor. *(Not yet enforced by the bootstrap typechecker — AUDIT.md B5; gate test in `tests/bootstrap/test_typecheck.py::test_b5_abort_in_effect_row_is_rejected`.)*
 - `External` marks VM boundary crossings; functions calling `external mod` operations must carry `External` in their effect row (spec error E0011). *(Not yet enforced — AUDIT.md B5; gate test in `tests/bootstrap/test_typecheck.py::test_b5_missing_external_is_rejected`.)*
-- `{}` empty row means pure. Absence of annotation also means pure.
+- `{}` empty row means pure, and the type checker enforces it. Absence of annotation also means pure, but that is *not yet enforced*: a function annotated `Nat → Nat` may perform an effect — AUDIT.md D12; gate test `tests/bootstrap/test_typecheck.py::test_d12_unhandled_effect_in_pure_function_is_rejected`.
 - Dictionaries are implicit in source, explicit in Glass IR.
 
 ## VM Target
@@ -140,7 +140,7 @@ All Gallowglass types are erased at compile time. The PLAN output is untyped. Ty
 
 The Python bootstrap compiler, the core prelude, and the self-hosting compiler are all in place. The end-to-end pipeline is gallowglass source → `bootstrap.emit_pla` → Reaver runtime, gated in CI. The core prelude is 112 definitions (65 source-level lets plus instance methods) across 8 modules, with Eq/Ord/Show/Debug typeclasses and constrained instances. Pattern-match exhaustiveness, pin-based module loading (BLAKE3-256), Glass IR emission (round-trip verified), and type-annotated Glass IR are all live. Test count is live — run `python3 -m pytest tests/ -q` for the current passing/skipped totals rather than trusting an inline number.
 
-The self-hosting compiler is validated via the BPLAN harness: GLS `emit_program` processes the full `Compiler.gls` module and produces correct Plan Assembler output. RPLAN self-host validation on Reaver (gallowglass compiling itself under Reaver, byte-identical to the BPLAN harness) is scoped as forward work — see `ROADMAP.md` and `DECISIONS.md §"Why Phase G is a separate arc"` for rationale.
+The self-hosting compiler is validated via the BPLAN harness: GLS `emit_program` processes the full `Compiler.gls` module and produces correct Plan Assembler output. On Reaver, the self-host reproduces the Python bootstrap's output byte-for-byte on the G3 fixture set (Phase G, `tests/reaver/test_selfhost.py`, every CI run) and on its own source (Phase H, `TestPhaseHFixedPoint`, run by `.github/workflows/compile-self.yml` on compiler changes, weekly, and on demand). Effect programs outside the fixtures are not yet checked across the two compilers — AUDIT.md D11.
 
 The bootstrap compiler compiles the **restricted dialect** of Gallowglass only.
 See `bootstrap/BOOTSTRAP.md` for what the restricted dialect permits.

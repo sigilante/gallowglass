@@ -809,7 +809,7 @@ Canary evaluation: a configurable fraction of jetted computations are also evalu
 The prelude is a package whose PinId is part of the Gallowglass spec. Prelude functions are primary jet candidates.
 13.1 Core.Primitives
 ~101 operations across 11 external modules backed by BPLAN primitive opcodes
-(planvm opcodes 5–30+ plus the five core opcodes). In the Python bootstrap,
+(BPLAN named primitives plus the three core opcodes of §2.1). In the Python bootstrap,
 `external mod Core.PLAN { ... }` declarations compile to real opcode pins;
 all other `external mod` declarations compile to opaque sentinel pins pending
 the self-hosting compiler. See `spec/00-primitives.md` for full declarations.
@@ -817,7 +817,7 @@ the self-hosting compiler. See `spec/00-primitives.md` for full declarations.
 **Note on spec/00-primitives.md opcode numbering:** that document uses a
 historical numbering (inc=3, pin=4) that does not match the actual planvm.
 The canonical mapping is in `SPEC.md §2.1` above.
-Core.PLAN — 5 opcodes, direct PLAN access
+Core.PLAN — 5 primitives, direct PLAN access
 Core.Nat — 18 arithmetic/comparison/bit operations
 Core.Int — 17 operations including fixed-width bounds checking
 Core.Pin — 4 operations (hash, eq, unpin, same_pin)
@@ -854,7 +854,7 @@ Combinators: id, const, flip, fix, ·, |>, fst, snd, absurd
 | Core prelude (112 definitions across 8 modules) | ✅ Complete | `prelude/src/Core/` |
 | Self-hosting compiler | ✅ Validated via BPLAN harness | `compiler/src/` |
 | RPLAN self-host on Reaver (Phase G) | ✅ Complete — byte-identical to Python bootstrap | `tests/reaver/test_selfhost.py` |
-| Compile-self fixed point (Phase H) | ✅ Complete — `test_compile_self` passes | `tests/reaver/test_selfhost.py` |
+| Compile-self fixed point (Phase H) | ✅ Complete — `test_compile_self` passes (env-gated; runs in `compile-self.yml`) | `tests/reaver/test_selfhost.py` |
 | Rust VM | 🔲 Forward work | `vm/src/` |
 | Debugger | 🔲 Forward work | — |
 

@@ -14,22 +14,25 @@ reference; this is the LLM-shaped subset.
 ## Identifiers — the rule that bites first
 
 Single-character lowercase identifiers (`a`–`z`) lex as **type
-variables** (`a`–`q`) or **row variables** (`r`–`z`), not as binding
-names. They cannot appear as `let` bindings or pattern binders.
+variables** (`a`–`q`) or **row variables** (`r`–`z`), not as `snake_case`
+names. Positions that demand a `snake_case` name therefore reject them:
+top-level `let` names, `where` bindings and `do`-binders (`x ← op`).
+Lambda parameters, pattern binders and `let … in` locals accept them.
 
 ```gallowglass
-let p = 5            -- ParseError: expected TSnake, got TTypeVar 'p'
-let pp = 5           -- OK
-λ x → x              -- ParseError on the binder x
-λ xx → xx            -- OK
+let p = 5                    -- ParseError: expected TSnake, got TTypeVar 'p'
+let pp = 5                   -- OK
+res where { x = 5 ; res = x }  -- ParseError on `x`
+x ← op 5 in op x             -- ParseError (the ← is not parsed as a bind)
+xx ← op 5 in op xx           -- OK
 
-match v {
-  | Some x → x       -- ParseError on `x`
-  | Some xx → xx     -- OK
-  | Some _ → 0       -- OK (wildcard)
-  | Some pred → pred -- OK (multi-char binder)
-}
+λ x → x                      -- OK (lambda parameter)
+match v { | Some x → x }     -- OK (pattern binder)
+let x = 5 in x               -- OK (let-in local)
 ```
+
+The safe habit is to use names of two or more characters everywhere, which
+is what the prelude and the compiler source do.
 
 Snake_case names are at least two characters or include `_`.
 

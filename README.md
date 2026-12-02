@@ -11,7 +11,7 @@ Gallowglass is a statically typed functional programming language designed with 
 1. **LLMs can write it correctly.** High local constraint at every token, effects visible in every signature, canonical naming enforced by the compiler, no implicit state.
 2. **LLMs can reason about it accurately.** Pure by default, explicit effects, contracts stated from mathematical specifications, Glass IR makes compiler decisions visible.
 
-It compiles to PLAN --- a minimal graph-reduction VM with four constructors (Pin, Law, App, Nat) and five opcodes. All types are erased at compile time; type errors are purely a compile-time concern.
+It compiles to PLAN --- a minimal graph-reduction VM with four constructors (Pin, Law, App, Nat) and three opcodes (Pin, Law, Elim); increment, force, arithmetic and introspection are named BPLAN primitives. All types are erased at compile time; type errors are purely a compile-time concern.
 
 ## Quick taste
 

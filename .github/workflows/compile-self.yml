@@ -1,0 +1,113 @@
+name: Compile-self fixed point
+
+# Phase H gate: the Reaver-hosted self-host compiler, given
+# compiler/src/Compiler.gls, must emit output byte-identical to the Python
+# bootstrap's.  tests/reaver/test_selfhost.py::TestPhaseHFixedPoint skips
+# unless GALLOWGLASS_RUN_COMPILE_SELF=1, because the run takes 45 to 65
+# minutes under Reaver without arithmetic jets.  It therefore lives in its
+# own workflow and runs only when the compiler can have changed, weekly, and
+# on demand, rather than on every pull request.  The paths below are the
+# test's inputs: the self-host source, the Python bootstrap and the PLAN
+# harness it imports (dev/), the test itself, and the vendored Reaver pins.
+# The seed compiler/dist/ is not an input; the prelude is not read.
+#
+# Do not make this a required status check: path-filtered workflows never
+# report on pull requests that touch none of the paths, so a required
+# check would block those merges.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'compiler/src/**'
+      - 'bootstrap/**'
+      - 'dev/**'
+      - 'tests/reaver/**'
+      - 'vendor.lock'
+      - 'tools/vendor.sh'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/compile-self.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'compiler/src/**'
+      - 'bootstrap/**'
+      - 'dev/**'
+      - 'tests/reaver/**'
+      - 'vendor.lock'
+      - 'tools/vendor.sh'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/compile-self.yml'
+  schedule:
+    - cron: '17 6 * * 1'   # Mondays 06:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  # Pull requests cancel superseded runs; master runs (push, schedule,
+  # dispatch) queue, so every merged commit gets its verdict.
+  group: compile-self-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compile_self:
+    name: Compile-self fixed point (Reaver)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest
+        run: pip install pytest blake3
+
+      - name: Set up vendored upstreams (vendor.lock)
+        run: ./tools/vendor.sh
+
+      - name: Verify vendor pins
+        run: ./tools/vendor.sh verify
+
+      - name: Install marduk from vendor
+        run: pip install -e vendor/marduk/packages/marduk
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Cache Nix store
+        uses: actions/cache@v4
+        with:
+          path: /nix/store
+          key: nix-${{ runner.os }}-${{ hashFiles('vendor/reaver/flake.lock') }}
+          restore-keys: nix-${{ runner.os }}-
+
+      - name: Pre-build plan-assembler
+        working-directory: vendor/reaver
+        run: nix develop --command cabal build plan-assembler
+
+      - name: Run compile-self fixed point
+        env:
+          GALLOWGLASS_RUN_COMPILE_SELF: '1'
+          # The test's own timeout fires before the job's 180-minute limit,
+          # leaving time for Nix, Cabal and two Python compiles of
+          # Compiler.gls, so a slow run fails with a diagnostic.
+          GALLOWGLASS_COMPILE_SELF_TIMEOUT: '6300'
+          # Linux enforces RLIMIT_AS; ubuntu-latest has ~16 GB of RAM.
+          GALLOWGLASS_RLIMIT_AS_GB: '12'
+        # -rs prints the skip reason, and the grep fails the job if the test
+        # skipped, so a missing runtime cannot pass as a green run.
+        run: |
+          set -o pipefail
+          python3 -m pytest \
+            'tests/reaver/test_selfhost.py::TestPhaseHFixedPoint::test_compile_self' \
+            -v -rs --tb=short | tee /tmp/compile-self.log
+          grep -q 'test_compile_self PASSED' /tmp/compile-self.log
+          ! grep -q 'SKIPPED' /tmp/compile-self.log

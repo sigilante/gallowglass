@@ -935,6 +935,22 @@ let main : Nat = wrap 5
     _expect_typecheck_error(src, 'External')
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason='D12: effects are not checked at call sites; a function annotated '
+           'pure may perform an effect (spec/05-type-system.md E0003, '
+           'AUDIT.md D12)',
+)
+def test_d12_unhandled_effect_in_pure_function_is_rejected():
+    """A function whose annotation has no effect row must not perform an
+    effect operation.  `spec/05-type-system.md` defines this as E0003."""
+    src = '''
+eff Counter { tick : Nat → Nat }
+let leak : Nat → Nat = λ nn → tick nn
+'''
+    _expect_typecheck_error(src, 'Counter')
+
+
 # ---------------------------------------------------------------------------
 # Run as script
 # ---------------------------------------------------------------------------

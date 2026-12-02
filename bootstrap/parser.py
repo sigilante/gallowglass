@@ -8,7 +8,8 @@ Output: bootstrap.ast.Program
 Implements the restricted dialect (BOOTSTRAP.md §2).
 Excluded features are parsed and stored in the AST but flagged:
   - handle expressions: parsed, stored as ExprHandle
-  - effect rows: parsed, stored in TyEffect (not checked)
+  - effect rows: parsed, stored in TyEffect (unified by typecheck; a
+    row-less annotation is not enforced as pure, AUDIT.md D12)
   - contracts: parsed, stored in ContractClause (ignored by typecheck)
   - fix / do / with: parsed, stored in ExprFix / ExprDo / ExprWith
 
