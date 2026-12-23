@@ -39,6 +39,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.plan import A, evaluate
 
+# The legacy evaluator recurses on every App and cannot run the real GLS
+# emitter (RecursionError even on a one-binding program).  These tests used
+# to pass on legacy only because stale emit jets short-circuited the emitter.
+from dev.harness import eval as _harness_eval
+_SKIP_LEGACY = unittest.skipIf(
+    _harness_eval._BACKEND_NAME == "legacy",
+    "legacy evaluator cannot run the GLS emitter (RecursionError)")
+
 MODULE = 'Compiler'
 SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..',
                         'compiler', 'src', 'Compiler.gls')
@@ -421,6 +429,7 @@ class TestEmitPval(unittest.TestCase):
 # emit_bind, emit_program (BPLAN harness)
 # ---------------------------------------------------------------------------
 
+@_SKIP_LEGACY
 class TestEmitBindAndProgram(unittest.TestCase):
     """
     emit_bind and emit_program — correctness tests with BPLAN harness.
@@ -451,19 +460,23 @@ class TestEmitBindAndProgram(unittest.TestCase):
     def test_emit_program_compiles(self):
         self.assertIn('Compiler.emit_program', self.bc)
 
+    # The Plan Assembler format is bootstrap/emit_pla.py's: the FQ name as a
+    # bare symbol with '.' rewritten to '_', and an '@boot' header line.
+    _NAME = int.from_bytes(b'Test.x', 'little')
+
     def test_emit_bind_correctness(self):
-        """emit_bind 0 (PNat 5) → '(#bind \"0\" 5)\\n'"""
+        """emit_bind "Test.x" (PNat 5) → '(#bind Test_x 5)\\n'"""
         pval = self._pnat(5)
-        result = eval_bplan(self.bc['Compiler.emit_bind'], 0, pval)
-        check_bytes(self.bc, result, '(#bind "0" 5)\n')
+        result = eval_bplan(self.bc['Compiler.emit_bind'], self._NAME, pval)
+        check_bytes(self.bc, result, '(#bind Test_x 5)\n')
 
     def test_emit_program_correctness(self):
-        """emit_program [(0, PNat 5)] → '(#bind \"0\" 5)\\n'"""
+        """emit_program [("Test.x", PNat 5)] → '@boot\\n(#bind Test_x 5)\\n'"""
         pval = self._pnat(5)
-        pair = self._mk_pair(0, pval)
+        pair = self._mk_pair(self._NAME, pval)
         defs = self._cons(pair, self._nil())
         result = eval_bplan(self.bc['Compiler.emit_program'], defs)
-        check_bytes(self.bc, result, '(#bind "0" 5)\n')
+        check_bytes(self.bc, result, '@boot\n(#bind Test_x 5)\n')
 
 
 
