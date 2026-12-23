@@ -48,6 +48,7 @@ raise :class:`Untranslatable`.
 
 from __future__ import annotations
 
+import os as _os
 import sys
 from typing import Any
 
@@ -222,7 +223,8 @@ def _to_v1(v):
                 return op
         return core.pin(to_v1(x))
     if is_law(v):
-        out = core.law(v.arity, to_v1(v.name), _body(v.body, v.arity))
+        name = _FQ_NAME.get(id(v), v.name)
+        out = core.law(v.arity, to_v1(name), _body(v.body, v.arity))
         # v1 jets fire only on pinned laws; the bootstrap leaves most laws
         # unpinned, so the jetted ones are pinned here.
         return core.pin(out) if id(v) in _PIN_IDS else out
@@ -338,6 +340,26 @@ REGISTERED: dict[tuple[int, int], list[str]] = {}
 AMBIGUOUS: dict[tuple[int, int], list[str]] = {}
 #: ids of unpinned legacy laws that get a jet, so to_v1 pins them.
 _PIN_IDS: set[int] = set()
+#: id(top-level law) -> FQ name nat, when V1_FQ_NAMES=1.
+_FQ_NAME: dict[int, int] = {}
+
+# Experiments (plans/plan-v1-port.md): V1_PIN_ALL=1 pins every top-level
+# law; V1_FQ_NAMES=1 names top-level laws by FQ name.
+_PIN_ALL = _os.environ.get("V1_PIN_ALL") == "1"
+_FQ_NAMES = _os.environ.get("V1_FQ_NAMES") == "1"
+
+
+def _mark_toplevel(compiled: dict) -> None:
+    for fq, lv in compiled.items():
+        lw = lv.val if is_pin(lv) and is_law(lv.val) else lv if is_law(lv) else None
+        if lw is None or id(lw) in _TO:
+            continue
+        if _FQ_NAMES and id(lw) not in _FQ_NAME:
+            _FQ_NAME[id(lw)] = _nm(fq)
+            _PIN_KEEP.append(lw)
+        if _PIN_ALL and is_law(lv) and id(lv) not in _PIN_IDS:
+            _PIN_IDS.add(id(lv))
+            _PIN_KEEP.append(lv)
 _PIN_KEEP: list = []
 _KEY_LAW: dict[tuple[int, int], Any] = {}
 
@@ -368,7 +390,7 @@ def _register(table: dict, compiled: dict) -> None:
             continue
         if not is_nat(lw.name) or lw.arity != arity:
             continue
-        key = (lw.name, lw.arity)
+        key = (_FQ_NAME.get(id(lw), lw.name), lw.arity)
         if key in AMBIGUOUS:
             AMBIGUOUS[key].append(fq)
             continue
@@ -388,7 +410,7 @@ def _register(table: dict, compiled: dict) -> None:
         REGISTERED.setdefault(key, [])
         if fq not in REGISTERED[key]:
             REGISTERED[key].append(fq)
-        v1jets.register_jet(lw.name, lw.arity, _wrap(fn))
+        v1jets.register_jet(key[0], lw.arity, _wrap(fn))
 
 
 def register_jets(compiled: dict) -> None:
@@ -397,12 +419,14 @@ def register_jets(compiled: dict) -> None:
     AMBIGUOUS.clear()
     _KEY_LAW.clear()
     v1jets.install_intrinsic_jets()
+    _mark_toplevel(compiled)
     _register(_COMPILER_JETS, compiled)
 
 
 def register_prelude_jets(compiled: dict) -> None:
     if not v1jets._REGISTRY:
         v1jets.install_intrinsic_jets()
+    _mark_toplevel(compiled)
     _register(_PRELUDE_JETS, compiled)
 
 
@@ -415,7 +439,7 @@ def jet_collisions(compiled: dict) -> dict[str, list[str]]:
         lw = lv.val if is_pin(lv) and is_law(lv.val) else lv if is_law(lv) else None
         if lw is None or not is_nat(lw.name):
             continue
-        owners = REGISTERED.get((lw.name, lw.arity))
+        owners = REGISTERED.get((_FQ_NAME.get(id(lw), lw.name), lw.arity))
         if owners and fq not in owners:
             out.setdefault(nat_str(lw.name), []).append(fq)
     return out
@@ -426,5 +450,4 @@ v1jets.install_intrinsic_jets()
 # Reaver shares the results of lets and arguments; v1 by name does not,
 # and some gallowglass code is exponential without sharing.  V1_STRATEGY
 # picks: "need" (default) or "name".
-import os as _os
 core.set_memoize(_os.environ.get("V1_STRATEGY", "need") == "need")

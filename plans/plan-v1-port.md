@@ -56,6 +56,29 @@ by default (`V1_STRATEGY=name` for by name).
    order of bindings differs.  So on the default backend those tests check
    the jet, not the compiler.
 
+## Design experiments (2026-12-23)
+
+The Poet's design consultation proposed nine shapes; the cheap kill tests:
+
+- **Pin every top-level law** (`V1_PIN_ALL=1`): same results (363/375),
+  same time (9.0 s).  Prelude: 517 pins reachable instead of 333, total
+  seed bytes 30,997 instead of 26,501 (+17%).
+- **FQ law names** (`V1_FQ_NAMES=1`): removes both real jet ambiguities
+  (`pow2`/1: `Compiler.pow2` vs `Core.Text.pow2`; `text_field`/1:
+  `text_len` vs `text_nat`).  Without it, name+arity jets also land on
+  `Core.Nat.div_nat`, `mod_nat`, `gte` and `Compiler.pred`, `is_zero`;
+  harmless only because the meanings happen to agree.  What remains with
+  FQ names is aliasing (`inst_Eq_Nat_eq` is the same law object as
+  `nat_eq`), not collision.  Both together: 523 pins, 32,729 bytes.
+- **A shared body builder in codegen**: `bootstrap/codegen.py` builds
+  bodies by hand at about 134 sites (91 `bapp(`, 39 raw `A(N(0) ..)`, 4
+  lets), spread through the match code; the GLS compiler already goes
+  through `cg_bapp`/`cg_quote_nat`.  A medium refactor, not a cheap seam.
+- **Seeds**: `marduk.v1.seed` writes a seed for the whole translated
+  prelude; not yet loaded into planchez.
+- v1 let tables are recursive (`plan.md` `lets`: every binding sees all
+  holes); PinIds change anyway (BLAKE3 to SHA-256).
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
@@ -67,3 +90,4 @@ by default (`V1_STRATEGY=name` for by name).
 ## Log
 
 - 2026-12-23: probe backend written; findings 1-5 above.
+- 2026-12-23: design experiments recorded (pin-all, FQ names, body sites, seeds).
