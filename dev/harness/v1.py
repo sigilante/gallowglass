@@ -347,6 +347,15 @@ _FQ_NAME: dict[int, int] = {}
 # law; V1_FQ_NAMES=1 names top-level laws by FQ name.
 _PIN_ALL = _os.environ.get("V1_PIN_ALL") == "1"
 _FQ_NAMES = _os.environ.get("V1_FQ_NAMES") == "1"
+# V1_PLANCHEZ_JETS=1 names the prelude laws that agree with planchez's jet
+# table on naturals by that table's names, so planchez's native jets run them.
+# Differences: the jets evaluate both arguments, and Div gives 0 for a zero
+# divisor where div_nat loops.
+_PLANCHEZ_JETS = _os.environ.get("V1_PLANCHEZ_JETS") == "1"
+PLANCHEZ_NAMES = {
+    "Core.Nat.add": "Add", "Core.Nat.sub": "Sub",
+    "Core.Nat.mul": "Mul", "Core.Nat.div_nat": "Div",
+}
 
 
 def _mark_toplevel(compiled: dict) -> None:
@@ -354,6 +363,12 @@ def _mark_toplevel(compiled: dict) -> None:
         lw = lv.val if is_pin(lv) and is_law(lv.val) else lv if is_law(lv) else None
         if lw is None or id(lw) in _TO:
             continue
+        if _PLANCHEZ_JETS and fq in PLANCHEZ_NAMES:
+            _FQ_NAME[id(lw)] = _nm(PLANCHEZ_NAMES[fq])
+            _PIN_KEEP.append(lw)
+            if is_law(lv) and id(lv) not in _PIN_IDS:
+                _PIN_IDS.add(id(lv))
+                _PIN_KEEP.append(lv)
         if _FQ_NAMES and id(lw) not in _FQ_NAME:
             _FQ_NAME[id(lw)] = _nm(fq)
             _PIN_KEEP.append(lw)

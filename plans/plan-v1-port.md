@@ -79,15 +79,52 @@ The Poet's design consultation proposed nine shapes; the cheap kill tests:
 - v1 let tables are recursive (`plan.md` `lets`: every binding sees all
   holes); PinIds change anyway (BLAKE3 to SHA-256).
 
+## Cross-check against planchez (2026-12-24)
+
+Ben (2026-12-24): planchez was a quick test, not load-bearing test
+machinery. So this is a one-off sanity check, not a gate; `marduk.v1` is
+the harness, and `V1_PLANCHEZ_JETS` stays an experiment (jet names should
+follow Ben's jet table when it is published, not planchez's six).
+
+Pin identity is `seed.md`'s: the SHA-256 of a pin's seed (decided by the
+user, 2026-12-24). Marduk reproduces `seed.md`'s three worked hashes.
+
+The translated prelude (with `V1_PIN_ALL=1 V1_FQ_NAMES=1`), written as a
+`.plan` program with one definition per pin (546 pins), dependencies first:
+
+- `PINHASH` for each of the 124 top-level pins, with expected values from
+  `marduk.v1.seed`: 124/124 on planchez and on Marduk's notation reader.
+- 30 `F[..]` evaluations (arithmetic, Bool, Text, List, Option, Pair,
+  Result, combinators), with expected values from Marduk: 27/30 on
+  planchez; the 3 that build text time out.
+- The cause is jets: planchez's table matches pinned laws by name and arity
+  (Add, Sub, Mul, Div, Equal, SeedHash), so `Core.Nat.mul` and
+  `Core.Text.pow2` run as unary arithmetic there (`pow2 16`,
+  `mul 3000 3000`: over 30 s).
+- `V1_PLANCHEZ_JETS=1` names `Core.Nat.{add,sub,mul,div_nat}` `Add`, `Sub`,
+  `Mul`, `Div`: then 154/154 on planchez in 0.9 s. On naturals the laws agree
+  with the jets; the jets evaluate both arguments, and `Div` gives 0 for a
+  zero divisor where `div_nat` loops.
+- Marduk run alone (`notation.run_program`) installs no jets; call
+  `jets.install_planchez_jets()` first, or the same 3 cases time out there
+  too (with it: 0.05-0.13 s each).
+- The probe suite is unchanged by the switch: 363/375, the 12 failures
+  being the stale-jet tests that `fix/stale-emit-jet` fixes.
+- `mod_nat`, `pow2`, the comparisons and the text primitives have no
+  planchez jet yet; they run fast enough here only because `Mul` and `Div`
+  carry them.
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
   `tests/bootstrap`, `tests/prelude/test_core_nat.py`, ...) do not go
   through the backend switch and were not run on v1.
 - RPLAN (I/O) has no v1 translation; `Trace` returns its second argument.
-- No seeds or pin hashes yet; nothing checked against planchez yet.
+- The `.plan` writer is a scratch script, not yet in the repository.
+- `Equal` is not mapped (`nat_eq` returns Bool, `Equal` normalises any value).
 
 ## Log
 
 - 2026-12-23: probe backend written; findings 1-5 above.
 - 2026-12-23: design experiments recorded (pin-all, FQ names, body sites, seeds).
+- 2026-12-24: planchez cross-check; `V1_PLANCHEZ_JETS` experiment.
