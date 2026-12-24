@@ -13,9 +13,10 @@ Two paths:
   Path B  (harness-level, always runs):
     Python bootstrap → compile Compiler.gls → compiled dict of PLAN values
     plan2pv bridge  → convert each PLAN value to GLS PlanVal ADT
-    GLS emit_program (BPLAN jets) → Plan Assembler bytes
-    Assertion: output is valid bytes starting with "(#bind ", length > 0,
-               contains expected binding count.
+    GLS emit_program (run as GLS code) → Plan Assembler bytes
+    Assertions: output starts with "@boot\n(#bind ", has one bind per
+               definition, and equals bootstrap/emit_pla.py's emit_top for
+               each binding with dedup off (_python_reference).
 
   Path A  (planvm-gated):
     Python bootstrap → emit Compiler.main seed

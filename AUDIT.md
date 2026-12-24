@@ -61,6 +61,9 @@ blocker exists.
       Compiler.gls Path B run takes minutes and is deferred to Phase G;
       these three small fixtures cover the same emit-layer logic in
       <0.1 s. (PR: test/selfhost-golden-snapshot)
+      *Later (D13):* these goldens recorded stale `emit_program` jets, not
+      the GLS emitter; regenerated and checked against `emit_pla`, they
+      are now 52, 1055 and 2828 bytes.
 
 ## Sharp edges
 
@@ -556,6 +559,23 @@ so future sessions can pick up where the current one stopped.)
       `tests/bootstrap/test_typecheck.py`. Until it lands, "effects are
       always locally visible in type signatures" is a design rule the
       compiler does not enforce.
+
+- [x] **D13. Path B tested stale emitter jets, not the GLS emitter.**
+      `dev/harness/bplan.py` jetted `Compiler.emit_bind` and
+      `Compiler.emit_program` with an old emitter (no `@boot` line, names
+      as quoted decimals), so `TestSelfhostEmitProgram` and the A4
+      goldens checked the jets. Removing them exposed two harness bugs:
+      `marduk._wrap_legacy_jet` passed arguments in WHNF, so
+      `bytes_concat` built empty names, and `run_path_b` emitted bindings
+      in reverse. Path B now runs the GLS emitter and is compared with
+      `emit_pla.emit_top` per binding, dedup off; `PNamed` (cross-binding
+      symbols, which only dedup produces) has unit tests in
+      `tests/compiler/test_emit.py`. Open: (a) on the `legacy` backend
+      (not in CI) the whole-binding emitter tests raise RecursionError and
+      the `PNamed` tests fail after about 28 minutes each, cause not
+      captured; both are skipped there. (b) The bytes and arithmetic
+      helper jets in `bplan.py` still shadow their GLS definitions, the
+      same class of gap at helper level. (PR: fix/stale-emit-jet)
 
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
