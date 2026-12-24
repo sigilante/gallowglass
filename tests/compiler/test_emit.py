@@ -39,6 +39,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.plan import A, evaluate
 
+# The legacy evaluator recurses on every App and cannot run the GLS emitter
+# on a whole binding (RecursionError even on a one-binding program); the
+# small emit_pval / emit_body_val cases still run there.  These tests used
+# to pass on legacy only because stale emit jets short-circuited the emitter.
+from dev.harness import eval as _harness_eval
+_SKIP_LEGACY = unittest.skipIf(
+    _harness_eval._BACKEND_NAME == "legacy",
+    "legacy evaluator cannot run the GLS emitter (RecursionError)")
+
 MODULE = 'Compiler'
 SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..',
                         'compiler', 'src', 'Compiler.gls')
@@ -344,6 +353,25 @@ class TestEmitBodyVal(unittest.TestCase):
         self._check(pval, 1, '(#pin 5)')
 
 
+    # PNamed fq v → the bind symbol of fq ('.' → '_'), not v; cross-binding
+    # references, which Path B's oracle never produces (it runs dedup off).
+
+    def _pnamed(self, fq, v):
+        return eval_bplan(self.bc['Compiler.PNamed'],
+                          int.from_bytes(fq.encode(), 'little'), v)
+
+    @_SKIP_LEGACY  # fails on legacy after ~28 min each (cause not captured)
+    def test_pnamed_body(self):
+        """PNamed "Other.y" (PNat 5) in a body → "Other_y" """
+        self._check(self._pnamed('Other.y', self._pnat(5)), 2, 'Other_y')
+
+    @_SKIP_LEGACY  # fails on legacy after ~28 min each (cause not captured)
+    def test_pnamed_body_call_head(self):
+        """PApp(PApp(PNat 0)(PNamed "Other.y" _))(PNat 1) → "(Other_y _1)" """
+        f = self._papp(self._pnat(0), self._pnamed('Other.y', self._pnat(5)))
+        self._check(self._papp(f, self._pnat(1)), 2, '(Other_y _1)')
+
+
 # ---------------------------------------------------------------------------
 # emit_pval (BPLAN harness)
 # ---------------------------------------------------------------------------
@@ -416,6 +444,21 @@ class TestEmitPval(unittest.TestCase):
         pval = self._ppin(self._pnat(3))
         self._check(pval, '(#pin 3)')
 
+    def _pnamed(self, fq, v):
+        return eval_bplan(self.bc['Compiler.PNamed'],
+                          int.from_bytes(fq.encode(), 'little'), v)
+
+    @_SKIP_LEGACY  # fails on legacy after ~28 min each (cause not captured)
+    def test_pnamed_top(self):
+        """emit_pval (PNamed "Other.y" (PNat 5)) → 'Other_y'"""
+        self._check(self._pnamed('Other.y', self._pnat(5)), 'Other_y')
+
+    @_SKIP_LEGACY  # fails on legacy after ~28 min each (cause not captured)
+    def test_pnamed_top_in_app(self):
+        """emit_pval (PApp (PNamed "Other.y" _) (PNat 3)) → '(Other_y 3)'"""
+        pval = self._papp(self._pnamed('Other.y', self._pnat(5)), self._pnat(3))
+        self._check(pval, '(Other_y 3)')
+
 
 # ---------------------------------------------------------------------------
 # emit_bind, emit_program (BPLAN harness)
@@ -425,7 +468,7 @@ class TestEmitBindAndProgram(unittest.TestCase):
     """
     emit_bind and emit_program — correctness tests with BPLAN harness.
 
-    emit_bind name pval  → '(#bind "name_decimal" expr_asm)\\n'
+    emit_bind name pval  → '(#bind Name_sym expr_asm)\\n', the FQ name with '.' → '_'
     emit_program defs    → concatenation of one bind form per definition
     """
 
@@ -451,19 +494,25 @@ class TestEmitBindAndProgram(unittest.TestCase):
     def test_emit_program_compiles(self):
         self.assertIn('Compiler.emit_program', self.bc)
 
-    def test_emit_bind_correctness(self):
-        """emit_bind 0 (PNat 5) → '(#bind \"0\" 5)\\n'"""
-        pval = self._pnat(5)
-        result = eval_bplan(self.bc['Compiler.emit_bind'], 0, pval)
-        check_bytes(self.bc, result, '(#bind "0" 5)\n')
+    # The Plan Assembler format is bootstrap/emit_pla.py's: the FQ name as a
+    # bare symbol with '.' rewritten to '_', and an '@boot' header line.
+    _NAME = int.from_bytes(b'Test.x', 'little')
 
-    def test_emit_program_correctness(self):
-        """emit_program [(0, PNat 5)] → '(#bind \"0\" 5)\\n'"""
+    @_SKIP_LEGACY
+    def test_emit_bind_correctness(self):
+        """emit_bind "Test.x" (PNat 5) → '(#bind Test_x 5)\\n'"""
         pval = self._pnat(5)
-        pair = self._mk_pair(0, pval)
+        result = eval_bplan(self.bc['Compiler.emit_bind'], self._NAME, pval)
+        check_bytes(self.bc, result, '(#bind Test_x 5)\n')
+
+    @_SKIP_LEGACY
+    def test_emit_program_correctness(self):
+        """emit_program [("Test.x", PNat 5)] → '@boot\\n(#bind Test_x 5)\\n'"""
+        pval = self._pnat(5)
+        pair = self._mk_pair(self._NAME, pval)
         defs = self._cons(pair, self._nil())
         result = eval_bplan(self.bc['Compiler.emit_program'], defs)
-        check_bytes(self.bc, result, '(#bind "0" 5)\n')
+        check_bytes(self.bc, result, '@boot\n(#bind Test_x 5)\n')
 
 
 
