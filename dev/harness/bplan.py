@@ -373,8 +373,6 @@ _COMPILER_JETS = {
     'Compiler.bytes_content': (1, _bytes_content),
     'Compiler.bytes_concat':  (2, _bytes_concat),
     'Compiler.bytes_singleton': (1, lambda b: A(A(0, 1), b & 255)),
-
-    # Plan Assembler emitter (O(n) BPLAN interpretation without jets)
 }
 
 

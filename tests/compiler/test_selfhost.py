@@ -33,7 +33,8 @@ Running GLS `main` via BPLAN (bevaluate) on the full Compiler.gls source
 causes RecursionError even at limit 200,000 — the full lex→parse→resolve→
 compile→emit pipeline exceeds Python's stack depth.  Path B bypasses this
 by reusing the Python bootstrap's compiled output and only calling GLS
-`emit_program` (a shallow call that succeeds via BPLAN jets).
+`emit_program`, run as GLS code (the jetted helpers are bytes and
+arithmetic primitives, not the emitter).
 
 Path B is the definitive harness-level M8.8 gate.  Path A (planvm functional)
 is the definitive end-to-end gate and will be activated once cog wrapping
@@ -48,8 +49,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.plan import A, P, L, N, is_nat, is_app, is_pin, is_law, evaluate
 
-# The legacy evaluator recurses on every App and cannot run the real GLS
-# emitter (RecursionError even on a one-binding program).  These tests used
+# The legacy evaluator recurses on every App and cannot run the GLS emitter
+# on a whole binding (RecursionError even on a one-binding program); the
+# small emit_pval / emit_body_val cases still run there.  These tests used
 # to pass on legacy only because stale emit jets short-circuited the emitter.
 from dev.harness import eval as _harness_eval
 _SKIP_LEGACY = unittest.skipIf(
