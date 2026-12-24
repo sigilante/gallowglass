@@ -110,6 +110,22 @@ def blet(rhs, body):
     return _target.current().let(rhs, body)
 
 
+class _PerTarget:
+    """A class-level value whose law bodies depend on the target: built on
+    first use under each target and cached, so it keeps one identity per
+    target (emit_pla and the jets key on identity)."""
+
+    def __init__(self, build):
+        self._build = build
+        self._cache: dict = {}
+
+    def __get__(self, obj, cls=None):
+        t = _target.current().name
+        if t not in self._cache:
+            self._cache[t] = self._build()
+        return self._cache[t]
+
+
 def _subst_virtual_resume(expr: Any, virtual_idx: int, replacement: Any) -> Any:
     """Replace N(virtual_idx) with replacement in a PLAN expression tree.
 
@@ -652,13 +668,14 @@ class Compiler:
         }
 
     # Lazily initialized at first use to avoid issues at class definition time.
-    _CORE_TEXT_PRIMITIVES: dict | None = None
+    _CORE_TEXT_PRIMITIVES: dict = {}     # target name -> primitives
 
     @classmethod
     def _get_core_text_primitives(cls) -> dict:
-        if cls._CORE_TEXT_PRIMITIVES is None:
-            cls._CORE_TEXT_PRIMITIVES = cls._make_core_text_primitives()
-        return cls._CORE_TEXT_PRIMITIVES
+        t = _target.current().name
+        if t not in cls._CORE_TEXT_PRIMITIVES:
+            cls._CORE_TEXT_PRIMITIVES[t] = cls._make_core_text_primitives()
+        return cls._CORE_TEXT_PRIMITIVES[t]
 
     def _register_ext(self, decl: DeclExt) -> None:
         """Register external module items as opaque values."""
@@ -1755,10 +1772,10 @@ class Compiler:
     # but if it is, the body must be a value Reaver can return safely. Quote
     # form `A(N(0), N(0))` is the literal Nat 0; `P(N(0))` would be the
     # un-dispatchable Pin opcode pin (see `body_nat`).
-    _NULL_DISPATCH = L(3, encode_name('_null_dispatch'), bquote(N(0)))
+    _NULL_DISPATCH = _PerTarget(lambda: L(3, encode_name('_null_dispatch'), bquote(N(0))))
     # Compose: L(3, name, f(g(x))) — compose(f, g, x) = f(g(x))
     # Used by handle to build composed return continuations.
-    _COMPOSE = L(3, encode_name('_compose'), bapp(N(1), bapp(N(2), N(3))))
+    _COMPOSE = _PerTarget(lambda: L(3, encode_name('_compose'), bapp(N(1), bapp(N(2), N(3)))))
 
     # Open-continuation CPS helpers (M13.3: shallow handler support).
     # Continuations are 2-arg: (dispatch, value) → result.
@@ -1766,15 +1783,15 @@ class Compiler:
     _ID_OPEN = L(2, 0, N(2))
     # compose_open: (f_open, g, dispatch', x) → f_open(dispatch', g(x))
     # Used by handle to build composed open return continuations.
-    _COMPOSE_OPEN = L(4, encode_name('_compose_open'),
-                       bapp(bapp(N(1), N(3)), bapp(N(2), N(4))))
+    _COMPOSE_OPEN = _PerTarget(lambda: L(4, encode_name('_compose_open'),
+                       bapp(bapp(N(1), N(3)), bapp(N(2), N(4)))))
     # forward_k: (k_open, dispatch_fn_base, dispatch', v) → k_open(dispatch_fn_base(dispatch'), v)
     # Used when forwarding an unhandled op to the parent dispatch.
     # dispatch_fn_base is the current handler's dispatch partially applied with
     # captures but NOT dp — applying dispatch' to it reinstalls the handler with
     # dispatch' as the new parent.  This preserves nested handler layering.
-    _FORWARD_K = L(4, encode_name('_forward_k'),
-                    bapp(bapp(N(1), bapp(N(2), N(3))), N(4)))
+    _FORWARD_K = _PerTarget(lambda: L(4, encode_name('_forward_k'),
+                    bapp(bapp(N(1), bapp(N(2), N(3))), N(4))))
 
     def _compile_if(self, expr: ExprIf, env: Env, name_hint: str) -> Any:
         """

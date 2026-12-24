@@ -184,6 +184,35 @@ Open from the reviews, not done:
   `cg_quote_nat` in Compiler.gls) to emit v1 directly (Elf's preference;
   about 134 sites in codegen.py).
 
+## Codegen emits v1 directly (2026-12-24)
+
+Decision (Neal): change the body builders, not port the translator.
+`bootstrap/emit_v1.py`'s Reaver->v1 lowering becomes the test oracle, then
+goes. Stages:
+
+- **A (done):** `bootstrap/target.py`. Codegen spells law bodies through
+  the current target (`bapp`, `body_nat`, `bquote`, `blet`, the named-op
+  wrappers and Elim forms); `ReaverTarget` is the default. Checked
+  byte-identical: structural hashes of every `compile_program` result in
+  the suite (13,283 bindings, 334 tests) unchanged, and `emit_pla` text of
+  the prelude and `Compiler.gls` unchanged. Law bodies built at import
+  time (`_NULL_DISPATCH`, `_COMPOSE`, `_COMPOSE_OPEN`, `_FORWARD_K`, the
+  Core.Text primitives) are now built per target.
+- **B (done):** `bootstrap/target_v1.py`. `V1Target` spells v1 bodies (flat
+  calls, shared call arguments and let bindings, flat let tables, quoted
+  literals, v1 ops as marduk nodes); `read` turns its output into marduk
+  values by shape; `link` applies the same linking policy. Oracle: the same
+  seeds as `emit_v1.link` of the Reaver output, for the prelude (126
+  bindings) and `Compiler.gls` (722 translatable bindings; the same 5 use
+  RPLAN I/O on both sides), same root hash. `Compiler.gls` needs the
+  harness's Python jets for its compile-time computations (without them
+  `link` runs unary arithmetic for minutes); they serve both sides alike.
+  Mutating the memo rule or call flattening fails the oracle tests.
+- **C (next):** the harness's v1 backend and `emit_v1`'s public `link`
+  compile under `V1Target`; the Reaver->v1 `Lowerer` moves to tests.
+- **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
+  and op builders), checked by the GLS emitter against the Python one.
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
@@ -199,3 +228,4 @@ Open from the reviews, not done:
 - 2026-12-24: planchez cross-check; `V1_PLANCHEZ_JETS` experiment.
 - 2026-12-24: lowering pass `bootstrap/emit_v1.py`; vendor marduk 0.3.0; v1 shadow CI job.
 - 2026-12-24: review fixes (sharing, pins, opcode pins, Law arity, root pin, .plan text, CI).
+- 2026-12-24: codegen targets: stage A (Reaver, byte-identical) and stage B (V1Target, seed-identical to the oracle).
