@@ -27,6 +27,7 @@ from bootstrap.ast import (
     TyConstrained,
 )
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
+from bootstrap import target as _target
 
 
 class CodegenError(Exception):
@@ -75,10 +76,7 @@ def bapp(f, *args):
     bapp(f, x) = A(A(N(0), f), x)
     bapp(f, x, y) = A(A(N(0), A(A(N(0), f), x)), y)
     """
-    result = f
-    for arg in args:
-        result = A(A(N(0), result), arg)
-    return result
+    return _target.current().call(f, *args)
 
 
 def body_nat(k: int, arity: int):
@@ -97,9 +95,19 @@ def body_nat(k: int, arity: int):
     size = ...` when the placeholder gets used as a function. Quote
     form is unambiguously a value and never dispatches.
     """
-    if k <= arity:
-        return A(N(0), N(k))
-    return N(k)
+    return _target.current().lit(k, arity)
+
+
+def bquote(x):
+    """The constant ``x`` in a law body, ``(0 x)``, as the current target
+    spells it."""
+    return _target.current().quote(x)
+
+
+def blet(rhs, body):
+    """``(1 rhs body)``: a let in a law body, as the current target spells
+    it."""
+    return _target.current().let(rhs, body)
 
 
 def _subst_virtual_resume(expr: Any, virtual_idx: int, replacement: Any) -> Any:
@@ -448,7 +456,7 @@ class Compiler:
           bapp(bapp(...bapp(quote(tag), N(1))..., N(N-1)), N(N))
         """
         # quote(tag) = A(N(0), N(tag)) — embeds the literal tag nat in a law body
-        quoted_tag = A(N(0), N(tag))
+        quoted_tag = bquote(N(tag))
         # Apply to each field using bapp: bapp(f, x) = A(A(N(0), f), x)
         result = quoted_tag
         for i in range(1, n_fields + 1):
@@ -524,13 +532,13 @@ class Compiler:
     # The "B" opcode pin — gateway to BPLAN named-op dispatch (see
     # vendor/reaver/src/hs/Plan.hs op 66). Saturating ((<B>) ("Name" args))
     # triggers dispatch.
-    _BPLAN_PIN: Any = P(N(int.from_bytes(b'B', 'little')))
+    _BPLAN_PIN: Any = _target.ReaverTarget.BPLAN
 
     # The "R" opcode pin — gateway to RPLAN named-op dispatch (see
     # vendor/reaver/src/hs/Plan.hs op 82). Same shape as BPLAN's
     # gateway but routes through the RPLAN dispatch table for stdio /
     # filesystem / clock primitives.
-    _RPLAN_PIN: Any = P(N(int.from_bytes(b'R', 'little')))
+    _RPLAN_PIN: Any = _target.ReaverTarget.RPLAN
 
     @classmethod
     def _make_bplan_prim(cls, name: str, prim_arity: int,
@@ -553,20 +561,10 @@ class Compiler:
         `gateway_pin=cls._RPLAN_PIN` for RPLAN ops; the default is the
         BPLAN gateway preserved for the existing Core.PLAN call sites.
         """
-        if gateway_pin is None:
-            gateway_pin = cls._BPLAN_PIN
-        name_nat = encode_name(name)
-        # Quote-wrapped name nat (constant in body context).
-        quoted_name = A(N(0), N(name_nat))
-        # Inner App: ("Name" arg1 arg2 ... argN). Built via bapp so kal
-        # substitutes slot refs at evaluation time; the result after kal
-        # is a flat App spine that the dispatcher can unapp.
-        slots = [N(k) for k in range(1, prim_arity + 1)]
-        inner = bapp(quoted_name, *slots)
-        # Outer apply: ((<G>) inner) — saturating <G> with one arg fires
-        # op(strNat("B"|"R"), [inner]) → BPLAN/RPLAN dispatch.
-        body = bapp(gateway_pin, inner)
-        return P(L(prim_arity, name_nat, body))
+        rplan = gateway_pin is not None and gateway_pin is cls._RPLAN_PIN
+        if gateway_pin is not None and not rplan:
+            raise ValueError("gateway_pin must be None (BPLAN) or _RPLAN_PIN")
+        return _target.current().prim(name, prim_arity, rplan=rplan)
 
     # ------------------------------------------------------------------
     # BPLAN-named alternatives to direct <0>/<1>/<2> opcode dispatch.
@@ -595,8 +593,7 @@ class Compiler:
     def _elim_app(cls, p, l, a, z, m, o):
         """Build a Val ``(<BPLAN> ("Elim" p l a z m o))`` for top-level
         construction (not inside a law body)."""
-        inner = A(A(A(A(A(A(N(cls._ELIM_NAME_NAT), p), l), a), z), m), o)
-        return A(cls._BPLAN_PIN, inner)
+        return _target.current().elim_top(p, l, a, z, m, o)
 
     @classmethod
     def _elim_body(cls, p, l, a, z, m, o):
@@ -604,10 +601,7 @@ class Compiler:
         ``(<BPLAN> ("Elim" p l a z m o))`` from in-scope body
         expressions for each arg. Each arg is itself a body
         expression (slot ref, quoted constant, or nested apply)."""
-        name_quoted = A(N(0), N(cls._ELIM_NAME_NAT))
-        bplan_quoted = A(N(0), cls._BPLAN_PIN)
-        inner = bapp(name_quoted, p, l, a, z, m, o)
-        return bapp(bplan_quoted, inner)
+        return _target.current().elim_body(p, l, a, z, m, o)
 
     @staticmethod
     def _make_core_text_primitives() -> dict:
@@ -629,15 +623,15 @@ class Compiler:
         """
         # Helpers for Case_ construction inside a 1-arity law body
         # const0_1: 1-arg law returning literal 0 (for pin/succ cases)
-        const0_1 = P(L(1, 0, A(N(0), N(0))))   # A(N(0),N(0)) in arity-1 body = quote(0) = N(0)
+        const0_1 = P(L(1, 0, bquote(N(0))))   # A(N(0),N(0)) in arity-1 body = quote(0) = N(0)
         # const0_3: 3-arg law returning literal 0 (for law case)
-        const0_3 = P(L(3, 0, A(N(0), N(0))))
+        const0_3 = P(L(3, 0, bquote(N(0))))
         # app_fun: 2-arg law returning first arg (byte_length)
         app_fun = P(L(2, 0, N(1)))
         # app_arg: 2-arg law returning second arg (content_nat)
         app_arg = P(L(2, 0, N(2)))
         # zero_case: literal 0 inside arity-1 law body
-        zero_lit = A(N(0), N(0))
+        zero_lit = bquote(N(0))
 
         def make_text_field_law(field_selector) -> Any:
             """Build a 1-arg law that extracts a field from a Text App value."""
@@ -1208,7 +1202,7 @@ class Compiler:
         Outside a law body, N(value) is safe.
         """
         if env.arity > 0:
-            return A(N(0), N(value))   # quote form: returns literal nat value
+            return bquote(N(value))   # quote form: returns literal nat value
         return N(value)
 
     def _compile_bytes_literal(self, expr: Any, env: Env) -> Any:
@@ -1761,7 +1755,7 @@ class Compiler:
     # but if it is, the body must be a value Reaver can return safely. Quote
     # form `A(N(0), N(0))` is the literal Nat 0; `P(N(0))` would be the
     # un-dispatchable Pin opcode pin (see `body_nat`).
-    _NULL_DISPATCH = L(3, encode_name('_null_dispatch'), A(N(0), N(0)))
+    _NULL_DISPATCH = L(3, encode_name('_null_dispatch'), bquote(N(0)))
     # Compose: L(3, name, f(g(x))) — compose(f, g, x) = f(g(x))
     # Used by handle to build composed return continuations.
     _COMPOSE = L(3, encode_name('_compose'), bapp(N(1), bapp(N(2), N(3))))
@@ -2014,7 +2008,7 @@ class Compiler:
                     succ = A(const2_pin, wild_val)
             else:
                 # No wildcard: unreachable; return 0
-                fallback = A(N(0), N(0)) if cur_env.arity > 0 else N(0)
+                fallback = bquote(N(0)) if cur_env.arity > 0 else N(0)
                 if cur_env.arity > 0:
                     succ = bapp(const2_pin, fallback)
                 else:
@@ -2043,7 +2037,7 @@ class Compiler:
             wild_val = (
                 self._compile_expr(wild_body, env, f'{name_hint}_wild')
                 if wild_body is not None
-                else (A(N(0), N(0)) if env.arity > 0 else N(0))
+                else (bquote(N(0)) if env.arity > 0 else N(0))
             )
             shifted = [(t - 1, b) for t, b in arms_sorted]
             if env.arity == 0:
@@ -2108,7 +2102,7 @@ class Compiler:
                     wild_val = self._compile_expr(wild_body, env, f'{name_hint}_wild')
                     succ = A(const2_pin, wild_val)
             else:
-                fallback = A(N(0), N(0)) if env.arity > 0 else N(0)
+                fallback = bquote(N(0)) if env.arity > 0 else N(0)
                 succ = bapp(const2_pin, fallback) if env.arity > 0 else A(const2_pin, N(0))
             return self._make_op2_dispatch(zero_val0, succ, scrutinee, env)
         else:
@@ -2539,7 +2533,7 @@ class Compiler:
             wv = self._compile_expr(wild_body, env, f'{name_hint}_wild')
             m_body = A(const2_pin, wv) if env.arity == 0 else bapp(const2_pin, wv)
         else:
-            m_body = A(const2_pin, body_nat(0, 0)) if env.arity == 0 else bapp(const2_pin, A(N(0), N(0)))
+            m_body = A(const2_pin, body_nat(0, 0)) if env.arity == 0 else bapp(const2_pin, bquote(N(0)))
 
         # --- Build the app handler ---
         if not field_arms:
@@ -2876,7 +2870,7 @@ class Compiler:
                 for i in range(1, n_cap + 1):
                     m_body = bapp(m_body, N(i))
             else:
-                m_body = (bapp(const2_pin, A(N(0), N(0))) if handler_env.arity > 0
+                m_body = (bapp(const2_pin, bquote(N(0))) if handler_env.arity > 0
                           else A(const2_pin, N(0)))
 
             handler_body = self._make_reflect_dispatch(
@@ -3018,7 +3012,7 @@ class Compiler:
             if wild_val is not None:
                 const_wild = bapp(const2_pin, wild_val) if env.arity > 0 else A(const2_pin, wild_val)
             else:
-                const_wild = bapp(const2_pin, A(N(0), N(0))) if env.arity > 0 else A(const2_pin, N(0))
+                const_wild = bapp(const2_pin, bquote(N(0))) if env.arity > 0 else A(const2_pin, N(0))
             return self._make_op2_dispatch(zero_val, const_wild, scrutinee, env)
 
         succ = make_succ_compiled(0)
@@ -3034,7 +3028,7 @@ class Compiler:
         """
         id_pin = P(self._ID_LAW)
         const2_pin = P(self._CONST2_LAW)
-        m_body = bapp(const2_pin, A(N(0), N(0))) if env.arity > 0 else A(const2_pin, N(0))
+        m_body = bapp(const2_pin, bquote(N(0))) if env.arity > 0 else A(const2_pin, N(0))
         if env.arity == 0:
             return self._elim_app(
                 id_pin, id_pin, app_handler,
@@ -3058,7 +3052,7 @@ class Compiler:
                 arm_env.locals[pat.name] = new_idx
                 arm_env.arity = new_idx
                 body_val = self._compile_expr(body, arm_env, name_hint)
-                return A(A(N(1), scrutinee), body_val)
+                return blet(scrutinee, body_val)
             else:
                 arm_env.globals[pat.name] = scrutinee
         return self._compile_expr(body, arm_env, name_hint)
@@ -3221,7 +3215,7 @@ class Compiler:
             body_env.arity = new_idx
             body_env.top_of_law = True
             body_val = self._compile_expr(expr.body, body_env, name_hint)
-            return A(A(N(1), rhs_val), body_val)
+            return blet(rhs_val, body_val)
 
         # Nested let: lambda-lift the body into a sub-law that takes
         # captures + the let-bound name as parameters.
@@ -3333,15 +3327,15 @@ class Compiler:
             # rather than `P(N(0))` (Pin opcode pin) — the latter triggers
             # un-dispatchable `op 0` on saturation under Reaver. See
             # `body_nat`.
-            return N(0) if env.arity == 0 else A(N(0), N(0))
+            return N(0) if env.arity == 0 else bquote(N(0))
         if expr.op == '¬':
             # Boolean not: if x then False else True
             # Use the same Case_ dispatch helper (opcode 3, 6 args).
-            false_val = N(0) if env.arity == 0 else A(N(0), N(0))
-            true_val = N(1) if (env.arity == 0 or 1 > env.arity) else A(N(0), N(1))
+            false_val = N(0) if env.arity == 0 else bquote(N(0))
+            true_val = N(1) if (env.arity == 0 or 1 > env.arity) else bquote(N(1))
             succ_fn = self._make_const_law(N(0), name_hint + '_not_succ') \
                 if env.arity == 0 \
-                else self._make_const_law_body(A(N(0), N(0)), env, name_hint + '_not_succ')
+                else self._make_const_law_body(bquote(N(0)), env, name_hint + '_not_succ')
             return self._make_op2_dispatch(true_val, succ_fn, operand, env)
         return operand
 
@@ -3391,7 +3385,7 @@ class Compiler:
         else:
             # In a law body: tag 0 must be quoted (A(N(0), N(0))) to avoid
             # de Bruijn collision, then fields are bapp'd on.
-            result = A(N(0), N(0))  # quote(0) = literal 0
+            result = bquote(N(0))  # quote(0) = literal 0
             for e in elems:
                 result = bapp(result, e)
         return result
@@ -3952,7 +3946,7 @@ class Compiler:
         # In the body (arity=u): N(1)=arg1 .. N(u)=argu, shared_pin is a literal.
         # i_val: literal nat `index` inside a law body of arity u.
         # Use quote form A(N(0), N(index)) if index <= u, else N(index).
-        i_val = A(N(0), N(index)) if index <= u else N(index)
+        i_val = body_nat(index, u)
         extract = bapp(shared_pin, i_val)    # (shared_pin index) = law_index
         call = bapp(extract, shared_pin)     # law_index shared_pin
         for k in range(1, u + 1):
