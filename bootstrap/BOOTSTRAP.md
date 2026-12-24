@@ -28,6 +28,7 @@ bootstrap/
   codegen.py        ← AST → PLAN values (de Bruijn, constructors, pattern match)
   emit_seed.py      ← PLAN value → seed bytes (legacy binary path; spec/07-seed-format.md)
   emit_pla.py       ← PLAN value → Plan Assembler text (production Reaver path)
+  emit_v1.py        ← PLAN value → PLAN v1 (marduk.v1): seeds + .plan text (port in progress)
   glass_ir.py       ← Spec-conforming AST renderer: type-annotated Glass IR with FQ names, pin hashes, SCC groups
   glass_ir_debug.py ← Debug renderer: PLAN values → Glass IR text (for developer inspection)
   ast.py            ← AST node definitions

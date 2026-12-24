@@ -114,13 +114,35 @@ The translated prelude (with `V1_PIN_ALL=1 V1_FQ_NAMES=1`), written as a
   planchez jet yet; they run fast enough here only because `Mul` and `Div`
   carry them.
 
+## The lowering pass (`bootstrap/emit_v1.py`, 2026-12-24)
+
+The probe's translator, moved into the bootstrap as `Lowerer`; the
+harness backend (`dev/harness/v1.py`) now uses it too, so there is one
+copy. `lower(compiled)` applies the chosen policy: every top-level law
+pinned, named by FQ name (the first name of an aliased law), and every
+top-level value normalised (a seed holds normal values). Output:
+`seeds(lowered)` gives the manifest (FQ name -> pin hash) and the silo
+(hash -> seed); `plan_text(lowered)` gives a `.plan` program, one
+definition per pin, with a `PINHASH` check per top-level pin.
+
+- `tests/bootstrap/test_emit_v1.py` (15 tests) gates it in the harness CI
+  job: the body rules, pinning and naming, normal form, determinism, silo
+  hashes, the `.plan` text reading back to the same hashes on marduk, and
+  six evaluations. Mutating constant quoting or top-level pinning fails
+  two tests each.
+- `vendor.lock` now pins marduk `728bac0` (0.3.0), which has `marduk.v1`
+  and still exports the API the default backend uses: full suite 1425
+  passed, 0 failed (lesson 6 deselected; it times out on master too).
+- New CI job `plan-v1-shadow` runs the evaluating tests with
+  `GALLOWGLASS_BACKEND=v1`, `continue-on-error`. Expected red until
+  PR #115 (stale emit jets) is merged into this branch.
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
   `tests/bootstrap`, `tests/prelude/test_core_nat.py`, ...) do not go
   through the backend switch and were not run on v1.
 - RPLAN (I/O) has no v1 translation; `Trace` returns its second argument.
-- The `.plan` writer is a scratch script, not yet in the repository.
 - `Equal` is not mapped (`nat_eq` returns Bool, `Equal` normalises any value).
 
 ## Log
@@ -128,3 +150,4 @@ The translated prelude (with `V1_PIN_ALL=1 V1_FQ_NAMES=1`), written as a
 - 2026-12-23: probe backend written; findings 1-5 above.
 - 2026-12-23: design experiments recorded (pin-all, FQ names, body sites, seeds).
 - 2026-12-24: planchez cross-check; `V1_PLANCHEZ_JETS` experiment.
+- 2026-12-24: lowering pass `bootstrap/emit_v1.py`; vendor marduk 0.3.0; v1 shadow CI job.

@@ -50,6 +50,51 @@ jobs:
           GG_RUN_TUTORIALS: ${{ steps.tut_changed.outputs.tutorials == 'true' && '1' || '0' }}
         run: python3 -m pytest tests/bootstrap/ tests/compiler/ tests/prelude/ tests/sanity/ tests/demos/ -v --tb=short
 
+  # ── PLAN v1 shadow (not gating yet) ───────────────────────────────────
+  # The tests that evaluate through dev.harness.eval, run on PLAN v1:
+  # gallowglass output lowered by bootstrap/emit_v1.py and evaluated by
+  # marduk.v1.  Shadow only (continue-on-error) until it is green on master
+  # and the PLAN v1 back end replaces the Reaver one; see
+  # plans/plan-v1-port.md.  The lowering itself is gated above, by
+  # tests/bootstrap/test_emit_v1.py.
+  plan-v1-shadow:
+    name: PLAN v1 shadow (marduk.v1)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest
+        run: pip install pytest blake3
+
+      - name: Set up vendored upstreams (vendor.lock)
+        run: ./tools/vendor.sh
+
+      - name: Install marduk from vendor
+        run: pip install -e vendor/marduk/packages/marduk
+
+      - name: Run the evaluating tests on PLAN v1
+        env:
+          GALLOWGLASS_BACKEND: v1
+          V1_PIN_ALL: '1'
+          V1_FQ_NAMES: '1'
+        run: >
+          python3 -m pytest -q -rfE --tb=short
+          tests/bootstrap/test_data_csv.py
+          tests/prelude/test_core_option.py tests/prelude/test_core_pair.py
+          tests/prelude/test_full_prelude.py tests/prelude/test_core_result.py
+          tests/prelude/test_core_text.py tests/prelude/test_core_list.py
+          tests/prelude/test_pin_prelude.py
+          tests/compiler/test_utils.py tests/compiler/test_m11.py
+          tests/compiler/test_scope.py tests/compiler/test_m12_effects.py
+          tests/compiler/test_m15.py tests/compiler/test_emit.py
+          tests/compiler/test_selfhost.py tests/demos/test_csv_table.py
+
   # ── Reaver runtime gate (parallel matrix) ─────────────────────────────
   # Three parallel jobs against vendor/reaver's plan-assembler:
   #   - smoke        : minimal end-to-end fixtures (test_smoke.py +
