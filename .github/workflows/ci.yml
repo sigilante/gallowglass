@@ -44,11 +44,61 @@ jobs:
             tutorials:
               - 'tutorials/**'
               - 'bootstrap/jupyter_kernel.py'
+              - 'vendor.lock'
 
       - name: Run all Python-only tests
         env:
           GG_RUN_TUTORIALS: ${{ steps.tut_changed.outputs.tutorials == 'true' && '1' || '0' }}
         run: python3 -m pytest tests/bootstrap/ tests/compiler/ tests/prelude/ tests/sanity/ tests/demos/ -v --tb=short
+
+  # ── PLAN v1 shadow (not gating yet) ───────────────────────────────────
+  # The tests that evaluate through dev.harness.eval, run on PLAN v1:
+  # gallowglass output lowered by bootstrap/emit_v1.py and evaluated by
+  # marduk.v1, linked as bootstrap.emit_v1.link links them.  Shadow only
+  # (continue-on-error): red until the stale-emit-jet fix (PR #115) reaches
+  # this branch, then to be made gating; see plans/plan-v1-port.md.  The
+  # lowering itself is gated above, by tests/bootstrap/test_emit_v1.py.
+  plan-v1-shadow:
+    name: PLAN v1 shadow (marduk.v1)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest
+        run: pip install pytest blake3
+
+      - name: Set up vendored upstreams (vendor.lock)
+        run: ./tools/vendor.sh
+
+      - name: Install marduk from vendor
+        run: pip install -e vendor/marduk/packages/marduk
+
+      - name: Check the v1 backend is selected
+        env:
+          GALLOWGLASS_BACKEND: v1
+        run: python3 -c "from dev.harness import eval as e; assert e._BACKEND_NAME == 'v1', e._BACKEND_NAME"
+
+      - name: Run the evaluating tests on PLAN v1
+        env:
+          GALLOWGLASS_BACKEND: v1
+        run: >
+          python3 -m pytest -q -rfE --tb=short
+          tests/bootstrap/test_data_csv.py tests/bootstrap/test_jupyter_kernel.py
+          tests/prelude/test_core_option.py tests/prelude/test_core_pair.py
+          tests/prelude/test_full_prelude.py tests/prelude/test_core_result.py
+          tests/prelude/test_core_text.py tests/prelude/test_core_list.py
+          tests/prelude/test_pin_prelude.py
+          tests/compiler/test_utils.py tests/compiler/test_m11.py
+          tests/compiler/test_scope.py tests/compiler/test_m12_effects.py
+          tests/compiler/test_m15.py tests/compiler/test_emit.py
+          tests/compiler/test_selfhost.py tests/demos/test_csv_table.py
 
   # ── Reaver runtime gate (parallel matrix) ─────────────────────────────
   # Three parallel jobs against vendor/reaver's plan-assembler:
