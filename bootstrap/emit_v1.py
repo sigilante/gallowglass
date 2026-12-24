@@ -11,10 +11,10 @@ builds ``marduk.v1`` values, and writes them out in two forms:
 * **seeds**, per ``seed.md``. A pin's identity is the SHA-256 of its seed, so
   equality of seeds is the fixed point;
 * **``.plan`` text**, the program notation that ``planspec``, planchez and
-  ``marduk.v1.notation`` read: one definition per pin, dependencies first. It
-  is a view for diffing and reading. The seeds are what count.
+  ``marduk.v1.notation`` read: one definition per distinct pin, dependencies
+  first. It is a view for diffing and reading. The seeds are what count.
 
-Policy, for top-level values (``lower``):
+Policy, for top-level values (``link``):
 * every top-level law is pinned (v1 jets fire only on pinned laws);
 * a top-level law is named by its FQ name. When one law is bound to several
   names, the first in ``compiled`` order wins;
@@ -23,10 +23,12 @@ Policy, for top-level values (``lower``):
 
 Values:
 * a natural is itself;
-* ``P(x)`` becomes ``Pin x``, with two exceptions, which become the v1 primop
-  or the ``marduk.v1.intrinsics`` law of that name:
-  - the legacy opcode pins ``P(0)``, ``P(1)`` and ``P(2)`` (Pin, Law, Elim);
-  - the BPLAN wrapper laws ``P(L(k, "Name", <66>("Name" 1 .. k)))``;
+* ``P(x)`` becomes ``Pin x``, except that a BPLAN wrapper law
+  ``P(L(k, m, <66>("Name" 1 .. k)))`` becomes the v1 primop or
+  ``marduk.v1.intrinsics`` law ``Name``. The wrapper's own name ``m`` (for
+  example ``Core.PLAN.inc``) is dropped: the wrapper and the op are the same
+  function. A pinned natural is data; the old opcode pins ``P(0..2)`` are not
+  emitted by codegen and are not treated as ops;
 * ``L(a, m, b)`` becomes ``Law a m b'``, with the body lowered as below;
 * ``A(<66>, ("Name" x ..))`` becomes a call of that op on the arguments;
 * any other ``A(f, x)`` becomes a thunk of ``f`` applied to ``x``.
@@ -42,6 +44,10 @@ body"):
   table ``(1 d .. r)``; variable numbering is the same in both;
 * anything else is a constant.
 
+A let binding or a call argument that is itself a call is written by need,
+``(1 x)``: Reaver shares lets and arguments, while a v1 call is by name and
+only a memo is evaluated once.
+
 Every constant is written quoted, ``(0 c)``. Reaver didn't need that, but v1
 does:
 * a bare pin or law as a whole body is a *selector*;
@@ -56,6 +62,8 @@ Ops with no v1 meaning:
 
 from __future__ import annotations
 
+import sys
+from dataclasses import dataclass
 from typing import Any, Iterable
 
 from dev.harness.plan import is_app, is_law, is_nat, is_pin, nat_str
@@ -63,8 +71,8 @@ from dev.harness.plan import is_app, is_law, is_nat, is_pin, nat_str
 from marduk.v1 import core, intrinsics, seed as _seed
 from marduk.v1.core import Node, data, primop, LAW, PIN, CLO
 
-__all__ = ["Untranslatable", "Lowerer", "OPS", "lower", "seeds", "plan_text",
-           "plan_words"]
+__all__ = ["Untranslatable", "Lowerer", "link_policy", "link", "Silo",
+           "root_pin", "build_silo", "plan_text"]
 
 
 class Untranslatable(Exception):
@@ -94,8 +102,9 @@ def _call(f, *xs):
 # The v1 value for each BPLAN op, by name, and its arity.
 OPS: dict[str, tuple[Any, int]] = {
     "Pin": (primop(0), 1),
-    # Reaver's BPLAN Law takes (arity name body), as v1's op 1 does.
-    "Law": (primop(1), 3),
+    # Reaver's BPLAN Law takes (a name body), in v1's op 1 order (arity name
+    # body), but makes a law of arity a+1 (Plan.hs: L (nat a + 1) m b).
+    "Law": (_law(3, "Law", _call(_q(primop(1)), _call(_q(primop(3)), 1), 2, 3)), 3),
     "Force": (primop(2), 1),
     "Inc": (primop(3), 1),
     # Reaver's Elim has no first argument; v1's first is unused.
@@ -105,13 +114,6 @@ OPS: dict[str, tuple[Any, int]] = {
 for _name, _val in intrinsics.INTRINSICS.items():
     OPS[_name] = (_val, intrinsics.ARITY[_name])
 
-# Legacy direct-dispatch opcode pins.  The legacy opcode-1 Law takes
-# (name arity body), unlike Reaver's BPLAN Law.
-_OPCODE_PINS = {
-    0: OPS["Pin"][0],
-    1: _law(3, "LawNAB", _call(_q(primop(1)), 2, 1, 3)),
-    2: OPS["Elim"][0],
-}
 
 
 def _spine(v):
@@ -183,6 +185,13 @@ def _wrapper_op(law):
     return OPS[name][0]
 
 
+def _is_quote(x) -> bool:
+    """Whether the v1 body expression ``x`` is a quoted constant ``(0 c)``."""
+    x = core.deref(x)
+    return (type(x) is Node and x.k == CLO and core.deref(x.x) == 0
+            and len(x.y) == 1)
+
+
 def _is_const_expr(e, n: int) -> bool:
     """Whether the legacy body expression ``e`` is a constant (not a
     variable or a call)."""
@@ -194,7 +203,11 @@ def _is_const_expr(e, n: int) -> bool:
 
 
 class Lowerer:
-    """Legacy values to v1 values.  Apps become thunks: nothing is evaluated.
+    """Reaver-form values to v1 values.  Apps become thunks and are not
+    run, but building a pin evaluates its contents (``core.pin``) and
+    building a law normalises its name and body (``core.law``), so
+    constants inside a pinned value or a law body are evaluated here, and
+    a divergent one does not return.
 
     ``names`` maps ``id(law)`` to the name nat to give that law instead of
     its own; ``pinned`` holds the ids of bare laws to pin.  ``memo`` maps
@@ -224,8 +237,9 @@ class Lowerer:
         if is_pin(v):
             x = v.val
             if is_nat(x):
-                if x in _OPCODE_PINS:
-                    return _OPCODE_PINS[x]
+                # A pinned natural is data (e.g. a pin-wrapped nullary
+                # constructor).  Codegen no longer emits the old opcode
+                # pins P(0)/P(1)/P(2); it calls Pin/Law/Elim by name.
                 if x in (_BPLAN, _RPLAN):
                     raise Untranslatable(f"bare gateway pin <{x}>")
                 return core.pin(x)
@@ -233,6 +247,10 @@ class Lowerer:
                 op = _wrapper_op(x)
                 if op is not None:
                     return op
+                if id(x) in self.pinned:
+                    # value(x) is already this law's pin; pinning again
+                    # would give a second identity.
+                    return self.value(x)
             return core.pin(self.value(x))
         if is_law(v):
             name = self.names.get(id(v), v.name)
@@ -254,11 +272,23 @@ class Lowerer:
         ds = []
         while (is_app(b) and is_app(b.fun) and is_nat(b.fun.fun)
                and b.fun.fun == 1):
-            ds.append(self.expr(b.fun.arg, n))
+            # Each binding at its own depth, as Reaver reads it.  v1 let
+            # tables are recursive, but a binding lowered here refers only
+            # to variables it could see, and every other natural is quoted.
+            ds.append(self.shared(b.fun.arg, n))
             n += 1
             b = b.arg
         r = self.expr(b, n)
         return data(1, *ds, r) if ds else r
+
+    def shared(self, e, n: int):
+        """``e`` by need: ``(1 e')`` unless it is a variable or a
+        constant.  Reaver shares lets and arguments; a v1 call is by name,
+        and only a memo is evaluated once."""
+        x = self.expr(e, n)
+        if type(x) is int or _is_quote(x):
+            return x
+        return data(1, x)
 
     def expr(self, e, n: int):
         if is_nat(e):
@@ -278,8 +308,8 @@ class Lowerer:
                     if not _is_const_expr(ih, n):
                         raise Untranslatable("BPLAN op name is not a constant")
                     op, xs = _op_call_parts(_unquote(ih), iargs)
-                    return _call(_q(op), *[self.expr(x, n) for x in xs + args[1:]])
-                return _call(self.expr(h, n), *[self.expr(x, n) for x in args])
+                    return _call(_q(op), *[self.shared(x, n) for x in xs + args[1:]])
+                return _call(self.expr(h, n), *[self.shared(x, n) for x in args])
             if is_nat(e.fun) and e.fun == 0:
                 return _q(self.value(e.arg))
         return _q(self.value(e))
@@ -291,20 +321,54 @@ def _top_law(v):
     return v if is_law(v) else None
 
 
-def lower(compiled: dict[str, Any]) -> dict[str, Any]:
-    """Each top-level value of ``compiled`` (FQ name -> legacy value), as a
-    normal v1 value.  Every top-level law is pinned and named by FQ name
-    (the first name, in ``compiled`` order, of a law bound to several)."""
-    names: dict[int, int] = {}
-    pinned: set[int] = set()
+def link_policy(compiled: dict[str, Any], names: dict[int, int],
+                pinned: set[int], keep: list) -> None:
+    """Add the linking policy for ``compiled``'s top-level values to
+    ``names`` and ``pinned`` (as :class:`Lowerer` takes them): every
+    top-level law is pinned and named by FQ name, the first name in
+    ``compiled`` order of a law bound to several.  Laws already named or
+    pinned are left alone.  The objects are appended to ``keep``, so their
+    ids stay valid."""
     for fq, v in compiled.items():
         lw = _top_law(v)
         if lw is not None and id(lw) not in names:
             names[id(lw)] = _nm(fq)
-        if is_law(v):
+            keep.append(lw)
+        if is_law(v) and id(v) not in pinned:
             pinned.add(id(v))
+            keep.append(v)
+
+
+def link(compiled: dict[str, Any], *, by_need: bool = True) -> dict[str, Any]:
+    """Each top-level value of ``compiled`` (FQ name -> Reaver-form value),
+    lowered by :func:`link_policy` and normalised: a seed holds a normal
+    value, so a top-level computation runs here, at compile time, and one
+    that diverges does not return.
+
+    Normalisation runs on marduk.v1 with memoisation set to ``by_need``
+    for the call and restored after.  It uses whatever jets are registered
+    (``marduk.v1.jets``); without them arithmetic runs as written (unary
+    for Peano code), which changes time, not results.  Errors name the
+    binding."""
+    names: dict[int, int] = {}
+    pinned: set[int] = set()
+    keep: list = []
+    link_policy(compiled, names, pinned, keep)
     lo = Lowerer(names=names, pinned=pinned)
-    return {fq: core.norm(lo.value(v)) for fq, v in compiled.items()}
+    out = {}
+    was = core.memoize_enabled()
+    core.set_memoize(by_need)
+    try:
+        for fq, v in compiled.items():
+            try:
+                out[fq] = core.norm(lo.value(v))
+            except Untranslatable as e:
+                raise Untranslatable(f"{fq}: {e}") from e
+            except (core.PlanCrash, core.PlanDiverge, core.PlanTooDeep) as e:
+                raise type(e)(f"{fq}: normalising at compile time: {e}") from e
+    finally:
+        core.set_memoize(was)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -341,18 +405,39 @@ def _pins_in_order(roots: Iterable[Any]) -> list[Node]:
     return order
 
 
-def seeds(lowered: dict[str, Any]) -> tuple[dict[str, bytes], dict[bytes, bytes]]:
-    """``(manifest, silo)``: the pin hash of each top-level value that is a
-    pin, and the seed of every pin reachable from them, by hash."""
+@dataclass
+class Silo:
+    """``manifest``: the pin hash of each top-level value that is a pin
+    (others, naturals such as nullary constructors, are not pins and have
+    no hash; they are in ``values``).  ``seeds``: the seed of every pin
+    reachable from them, by hash (``seed.md``: a pin's identity is the
+    SHA-256 of its seed)."""
+    manifest: dict[str, bytes]
+    seeds: dict[bytes, bytes]
+    values: dict[str, Any]
+    #: The hash of :func:`root_pin`: one identity for the whole program,
+    #: non-pin values included.
+    root: bytes
+
+
+def root_pin(linked: dict[str, Any]) -> Node:
+    """A pin of every top-level binding, ``#[[name value] ..]`` in FQ-name
+    order, so that its hash changes when any value does, pin or not."""
+    pairs = [data(0, _nm(fq), linked[fq]) for fq in sorted(linked)]
+    return core.pin(data(0, *pairs))
+
+
+def build_silo(linked: dict[str, Any]) -> Silo:
+    root = root_pin(linked)
+    seeds: dict[bytes, bytes] = {}
+    for p in _pins_in_order([root]):
+        seeds[_seed.pin_hash(p)] = _seed.seed(p)
     manifest: dict[str, bytes] = {}
-    silo: dict[bytes, bytes] = {}
-    for p in _pins_in_order(lowered.values()):
-        silo[_seed.pin_hash(p)] = _seed.seed(p)
-    for fq, v in lowered.items():
+    for fq, v in linked.items():
         v = core.deref(v)
         if type(v) is Node and v.k == PIN:
             manifest[fq] = _seed.pin_hash(v)
-    return manifest, silo
+    return Silo(manifest, seeds, dict(linked), _seed.pin_hash(root))
 
 
 _DIGITS = ("zero", "one", "two", "three", "four", "five", "six", "seven",
@@ -371,43 +456,53 @@ def _word(fq: str) -> str:
         elif c == "_" or c.isascii() and c.isalpha():
             out.append(c)
         else:
-            out.append("_x%02x_" % ord(c))
+            out.append("_x" + _hexword(c.encode().hex()) + "_")
     w = "".join(out)
     return w[0].lower() + w[1:] if w and w[0].isalpha() else "v_" + w
 
 
-def _letters(i: int) -> str:
-    s = ""
-    i += 1
-    while i:
-        i, r = divmod(i - 1, 26)
-        s = chr(97 + r) + s
-    return s
+def _hexword(h: str) -> str:
+    """Hex digits as letters a-p (``.plan`` words have no digits)."""
+    return "".join(chr(97 + int(c, 16)) for c in h)
 
 
-def plan_words(lowered: dict[str, Any]) -> tuple[list[Node], dict[int, str]]:
-    """The pins in definition order, and the word for each (by id): a
-    top-level pin's word comes from its first FQ name, any other pin's is
-    ``p_`` and letters."""
-    order = _pins_in_order(lowered.values())
-    words: dict[int, str] = {}
+def _plan_words(linked: dict[str, Any]) -> tuple[list[Node], dict[int, str]]:
+    """The pins to define, one per distinct hash, dependencies first, and
+    the word for every pin (by id; pins with one hash share a word).  A
+    top-level pin's word comes from its first FQ name; any other's is
+    ``p_`` and the start of its hash."""
+    hashes = {}
+    words_by_hash: dict[bytes, str] = {}
     used: set[str] = set()
-    for fq, v in lowered.items():
+
+    def h_of(p):
+        if id(p) not in hashes:
+            hashes[id(p)] = _seed.pin_hash(p)
+        return hashes[id(p)]
+
+    for fq, v in linked.items():
         v = core.deref(v)
-        if type(v) is Node and v.k == PIN and id(v) not in words:
+        if type(v) is Node and v.k == PIN and h_of(v) not in words_by_hash:
             w = _word(fq)
             while w in used:
                 w += "_"
-            words[id(v)] = w
+            words_by_hash[h_of(v)] = w
             used.add(w)
-    k = 0
-    for p in order:
-        if id(p) not in words:
-            while "p_" + _letters(k) in used:
-                k += 1
-            words[id(p)] = "p_" + _letters(k)
-            used.add(words[id(p)])
-            k += 1
+    order: list[Node] = []
+    defined: set[bytes] = set()
+    for p in _pins_in_order(linked.values()):
+        h = h_of(p)
+        if h not in words_by_hash:
+            hx = h.hex()
+            k = 8
+            while "p_" + _hexword(hx[:k]) in used:
+                k += 2
+            words_by_hash[h] = "p_" + _hexword(hx[:k])
+            used.add(words_by_hash[h])
+        if h not in defined:
+            defined.add(h)
+            order.append(p)
+    words = {i: words_by_hash[h] for i, h in hashes.items()}
     return order, words
 
 
@@ -428,20 +523,40 @@ def _show(x, words: dict[int, str], top: bool = False) -> str:
     raise TypeError(f"not a normal value: node kind {x.k}")
 
 
-def plan_text(lowered: dict[str, Any], header: str = "") -> str:
-    """The lowered values as a ``.plan`` program: one definition per pin,
-    dependencies first, then a ``PINHASH`` check for each top-level pin.
-    Top-level values that are not pins are not defined; they are written in
-    place where used."""
-    order, words = plan_words(lowered)
-    out = [f"' {line}" for line in header.splitlines()]
-    for p in order:
-        # "=#" would read as one rune, so the pin is parenthesised.
-        out.append(f"{words[id(p)]}=({_show(p, words, top=True)})")
-    for fq, v in lowered.items():
-        v = core.deref(v)
-        if type(v) is Node and v.k == PIN:
-            h = int.from_bytes(_seed.pin_hash(v), "little")
-            out.append(f"' {fq}")
-            out.append(f"PINHASH[{words[id(v)]}]==>{h}")
-    return "\n".join(out) + "\n"
+def plan_text(linked: dict[str, Any], header: str = "") -> str:
+    """The linked values as a ``.plan`` program: one definition per
+    distinct pin (by hash), dependencies first, then one per top-level
+    value that is not a pin, then a ``PINHASH`` check for each top-level
+    pin and for :func:`root_pin`."""
+    old_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)       # large naturals print in full
+    try:
+        order, words = _plan_words(linked)
+        out = [f"' {line}" for line in header.splitlines()]
+        for p in order:
+            # "=#" would read as one rune, so the pin is parenthesised.
+            out.append(f"{words[id(p)]}=({_show(p, words, top=True)})")
+        used = set(words.values())
+        for fq, v in linked.items():
+            v = core.deref(v)
+            if not (type(v) is Node and v.k == PIN):
+                w = _word(fq)
+                while w in used:
+                    w += "_"
+                used.add(w)
+                out.append(f"{w}=({_show(v, words)})")
+        for fq, v in linked.items():
+            v = core.deref(v)
+            if type(v) is Node and v.k == PIN:
+                h = int.from_bytes(_seed.pin_hash(v), "little")
+                out.append(f"' {fq}")
+                out.append(f"PINHASH[{words[id(v)]}]==>{h}")
+        root = root_pin(linked)
+        rw = {**words}
+        body = " ".join(f"[{_nm(fq)} {_show(linked[fq], rw)}]" for fq in sorted(linked))
+        h = int.from_bytes(_seed.pin_hash(root), "little")
+        out.append("' the whole program (bootstrap.emit_v1.root_pin)")
+        out.append(f"PINHASH[#[{body}]]==>{h}")
+        return "\n".join(out) + "\n"
+    finally:
+        sys.set_int_max_str_digits(old_limit)

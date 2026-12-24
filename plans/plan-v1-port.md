@@ -137,6 +137,53 @@ definition per pin, with a `PINHASH` check per top-level pin.
   `GALLOWGLASS_BACKEND=v1`, `continue-on-error`. Expected red until
   PR #115 (stale emit jets) is merged into this branch.
 
+### Review fixes (Angel, Smith, Elf; 2026-12-24)
+
+- Sharing: let bindings and call arguments that are calls are written by
+  need, `(1 x)` (plan.md: a v1 call is by name, only a memo is evaluated
+  once; Reaver shares both). The probe suite passes by name as well as by
+  need, but it passed by name before this too, so no test here shows the
+  exponential case; the change rests on the semantics.
+- A pinned top-level law referenced from a body was pinned twice (77 of 546
+  pins held a pin); now once.
+- `P(0..2)` were mapped to the Pin/Law/Elim ops everywhere, so a
+  pin-wrapped nullary constructor (`build_modules(pin_wrap=True)`, the
+  kernel) became an op. Codegen no longer emits opcode pins (nothing in the
+  suites needs the mapping), so it is gone: a pinned natural is data.
+- BPLAN `Law` makes a law of arity a+1 (`Plan.hs`: `L (nat a + 1) m b`);
+  the lowering called v1 op 1 with a. Fixed.
+- `link` (was `lower`): errors name the binding; memoisation is set for
+  the call and restored. `build_silo` (was `seeds`) returns a `Silo` with
+  `root`, the hash of `root_pin`, a pin of every top-level binding, so a
+  change to a non-pin value (`main = 42`) changes the program's identity.
+- `.plan` text: one definition per distinct hash (546 objects, 261
+  hashes), non-pin values defined too, words from hash prefixes (stable
+  under insertion), non-ASCII names mangled without digits, long texts
+  printed in full; plus a `PINHASH` check of the root.
+- The harness now links with `link_policy` (the back end's), so the shadow
+  job runs what `link` emits; the `V1_PIN_ALL` / `V1_FQ_NAMES` /
+  `V1_PLANCHEZ_JETS` switches are gone.
+- CI: shadow job asserts the backend, has a timeout, and includes
+  `test_jupyter_kernel.py`; `vendor.lock` triggers the tutorial tests;
+  `pyproject.toml` depends on `marduk-plan>=0.3.0`.
+- Results: `test_emit_v1.py` 26 passed; full suite on marduk 0.3.0 1436
+  passed, 0 failed (lesson 6 deselected); shadow set 413 passed, 12 failed
+  (the stale-jet tests).
+
+Open from the reviews, not done:
+- Names follow `compiled` order for aliases (first name wins); codegen
+  stating each law's defining name would remove that.
+- External stubs and other pinned naturals (e.g. `P(9)`) lower to inert
+  data rather than `Untranslatable`.
+- Div and Mod by zero: the v1 intrinsics give 0 and the dividend; Reaver
+  crashes.
+- A local install of the old `marduk` 0.0.1 makes `test_emit_v1.py` fail at
+  collection; `marduk-plan` does not replace it, so uninstall it first.
+- Design question for the self-host: port this translator to GLS, or
+  change the body builders (`bapp`/quote in codegen.py, `cg_bapp`/
+  `cg_quote_nat` in Compiler.gls) to emit v1 directly (Elf's preference;
+  about 134 sites in codegen.py).
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
@@ -151,3 +198,4 @@ definition per pin, with a `PINHASH` check per top-level pin.
 - 2026-12-23: design experiments recorded (pin-all, FQ names, body sites, seeds).
 - 2026-12-24: planchez cross-check; `V1_PLANCHEZ_JETS` experiment.
 - 2026-12-24: lowering pass `bootstrap/emit_v1.py`; vendor marduk 0.3.0; v1 shadow CI job.
+- 2026-12-24: review fixes (sharing, pins, opcode pins, Law arity, root pin, .plan text, CI).

@@ -11,10 +11,11 @@ existing test suite can run against v1 without changing codegen:
 Results are translated back into the legacy ``P``/``L``/``A``/``N`` values
 the tests expect, fully evaluated.
 
-The translation is :class:`bootstrap.emit_v1.Lowerer`, shared with the
-compiler's v1 output pass; see that module for the rules.  Here it runs with
-a shared memo, so results translated back keep their identity, and pins
-only the laws that get a jet (plus the experiments below).
+The translation is :class:`bootstrap.emit_v1.Lowerer` with the back
+end's linking policy (:func:`bootstrap.emit_v1.link_policy`), applied to
+each compiled dict that registers jets; see that module for the rules.
+Here it runs with a shared memo, so results translated back keep their
+identity, and top-level values are not normalised ahead of time.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ __all__ = ["bevaluate", "register_jets", "register_prelude_jets", "apply",
            "to_v1", "from_v1", "Untranslatable", "jet_collisions"]
 
 
-from bootstrap.emit_v1 import Lowerer, OPS, Untranslatable, _nm  # noqa: E402,F401
+from bootstrap.emit_v1 import Lowerer, Untranslatable, link_policy  # noqa: E402
 
 
 # id(legacy) -> (legacy, v1), shared by to_v1 and from_v1 so round trips
@@ -49,7 +50,7 @@ from bootstrap.emit_v1 import Lowerer, OPS, Untranslatable, _nm  # noqa: E402,F4
 _TO: dict[int, tuple[Any, Any]] = {}
 #: ids of unpinned legacy laws that get a jet, so to_v1 pins them.
 _PIN_IDS: set[int] = set()
-#: id(top-level law) -> name nat, under V1_FQ_NAMES / V1_PLANCHEZ_JETS.
+#: id(top-level law) -> name nat (link_policy: its FQ name).
 _FQ_NAME: dict[int, int] = {}
 
 _LOWER = Lowerer(names=_FQ_NAME, pinned=_PIN_IDS, memo=_TO)
@@ -72,8 +73,9 @@ def from_v1(v, _depth: int = 0):
     if v.k == PIN:
         out = P(from_v1(v.x))
     elif v.k == LAW:
-        # The v1 body is kept as-is; translating it back would need the
-        # inverse of _body.  Round trips go through _TO below.
+        # The v1 body is kept as-is inside the legacy L (translating it
+        # back would need the inverse of Lowerer.body); such an L is only
+        # valid through the _TO round trip below, never lowered afresh.
         out = L(deref(v.x), from_v1(v.y), v.z)
     elif v.k == CLO:
         out = from_v1(v.x)
@@ -112,38 +114,12 @@ REGISTERED: dict[tuple[int, int], list[str]] = {}
 #: (name, arity) keys claimed by two different laws: no jet registered.
 AMBIGUOUS: dict[tuple[int, int], list[str]] = {}
 
-# Experiments (plans/plan-v1-port.md): V1_PIN_ALL=1 pins every top-level
-# law; V1_FQ_NAMES=1 names top-level laws by FQ name.
-_PIN_ALL = _os.environ.get("V1_PIN_ALL") == "1"
-_FQ_NAMES = _os.environ.get("V1_FQ_NAMES") == "1"
-# V1_PLANCHEZ_JETS=1 names the prelude laws that agree with planchez's jet
-# table on naturals by that table's names, so planchez's native jets run them.
-# Differences: the jets evaluate both arguments, and Div gives 0 for a zero
-# divisor where div_nat loops.
-_PLANCHEZ_JETS = _os.environ.get("V1_PLANCHEZ_JETS") == "1"
-PLANCHEZ_NAMES = {
-    "Core.Nat.add": "Add", "Core.Nat.sub": "Sub",
-    "Core.Nat.mul": "Mul", "Core.Nat.div_nat": "Div",
-}
-
-
 def _mark_toplevel(compiled: dict) -> None:
-    for fq, lv in compiled.items():
-        lw = lv.val if is_pin(lv) and is_law(lv.val) else lv if is_law(lv) else None
-        if lw is None or id(lw) in _TO:
-            continue
-        if _PLANCHEZ_JETS and fq in PLANCHEZ_NAMES:
-            _FQ_NAME[id(lw)] = _nm(PLANCHEZ_NAMES[fq])
-            _PIN_KEEP.append(lw)
-            if is_law(lv) and id(lv) not in _PIN_IDS:
-                _PIN_IDS.add(id(lv))
-                _PIN_KEEP.append(lv)
-        if _FQ_NAMES and id(lw) not in _FQ_NAME:
-            _FQ_NAME[id(lw)] = _nm(fq)
-            _PIN_KEEP.append(lw)
-        if _PIN_ALL and is_law(lv) and id(lv) not in _PIN_IDS:
-            _PIN_IDS.add(id(lv))
-            _PIN_KEEP.append(lv)
+    """The back end's linking policy (every top-level law pinned and named
+    by FQ name), so the harness runs what bootstrap.emit_v1.link emits."""
+    link_policy(compiled, _FQ_NAME, _PIN_IDS, _PIN_KEEP)
+
+
 _PIN_KEEP: list = []
 _KEY_LAW: dict[tuple[int, int], Any] = {}
 

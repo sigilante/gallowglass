@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Software Development :: Interpreters",
 ]
 dependencies = [
-    "marduk>=0.1.0",
+    "marduk-plan>=0.3.0",   # marduk.v1 (bootstrap/emit_v1.py); was "marduk"
     "ipykernel>=6.0",
     "jupyter_client>=7.0",
     "blake3",
