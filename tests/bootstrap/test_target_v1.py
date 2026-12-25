@@ -1,7 +1,7 @@
 """bootstrap.target_v1: codegen spelling PLAN v1 directly.
 
-The oracle is bootstrap.emit_v1, which lowers Reaver output to v1 after
-codegen: compiling under the v1 target must give the same seeds.
+The oracle is tests/bootstrap/v1_oracle.py, which lowers Reaver output to
+v1 after codegen: compiling under the v1 target must give the same seeds.
 """
 
 import os
@@ -11,11 +11,12 @@ import unittest
 from bootstrap import target
 from bootstrap.build import build_modules
 from bootstrap.codegen import compile_program
-from bootstrap.emit_v1 import build_silo, link as link_reaver
+from bootstrap.emit_v1 import build_silo, link as link_v1, read, Reader
+from tests.bootstrap.v1_oracle import link as link_reaver
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import resolve
-from bootstrap.target_v1 import V1, link as link_v1, read, _Reader, _NoV1
+from bootstrap.target_v1 import V1, _NoV1
 from dev.harness.plan import N
 from marduk.v1 import core, jets as v1jets, notation
 
@@ -28,7 +29,7 @@ def _show(x):
 
 def _body(b, n=3):
     """A body built under V1, read as a law body with n variables."""
-    return _show(_Reader({}, set()).body(b, n))
+    return _show(Reader().body(b, n))
 
 
 def _compile(src, module='Test'):
@@ -47,8 +48,9 @@ def _prelude_sources():
 
 
 def _both(build):
-    """(silo via Reaver codegen + emit_v1.link, silo via the v1 target)."""
-    a = build_silo(link_reaver(build()))
+    """(silo via Reaver codegen + the oracle, silo via the v1 target)."""
+    with target.using(target.REAVER):
+        a = build_silo(link_reaver(build()))
     with target.using(V1):
         b = build_silo(link_v1(build()))
     return a, b
@@ -103,9 +105,25 @@ class TestShapes(unittest.TestCase):
         self.assertEqual(_body(V1.lit(7, 1), 1), '[7]')
 
     def test_target_is_scoped(self):
+        before = target.current()
         with target.using(V1):
             self.assertIs(target.current(), V1)
-        self.assertIs(target.current(), target.REAVER)
+            with target.using(target.REAVER):
+                self.assertIs(target.current(), target.REAVER)
+            self.assertIs(target.current(), V1)
+        self.assertIs(target.current(), before)
+
+    def test_default_applies_in_other_threads(self):
+        import threading
+        before = target.current()
+        seen = []
+        target.set_default(V1)
+        try:
+            t = threading.Thread(target=lambda: seen.append(target.current()))
+            t.start(); t.join()
+        finally:
+            target.set_default(target.REAVER if before is target.REAVER else before)
+        self.assertEqual(seen, [V1])
 
 
 class TestAgainstEmitV1(unittest.TestCase):
@@ -121,8 +139,8 @@ class TestAgainstEmitV1(unittest.TestCase):
         # the harness's Python jets (on both sides alike; law bodies are
         # still compared seed for seed), and the bindings that use Reaver's
         # RPLAN I/O have no v1 translation: they must be the same on both.
-        from bootstrap.emit_v1 import Lowerer, link_policy, Untranslatable
-        from bootstrap.target_v1 import _Reader
+        from bootstrap.emit_v1 import link_policy, Untranslatable
+        from tests.bootstrap.v1_oracle import Lowerer
         from dev.harness import v1 as hv1
         from tests.compiler.test_selfhost import SRC_PATH, MODULE
 
@@ -146,11 +164,12 @@ class TestAgainstEmitV1(unittest.TestCase):
 
         saved = dict(v1jets._REGISTRY)
         self.addCleanup(self._restore_jets, saved)
-        rc = build()
+        with target.using(target.REAVER):
+            rc = build()
         hv1.register_jets(rc)
         a, bad_a = lenient(rc, lambda n, p: Lowerer(names=n, pinned=p))
         with target.using(V1):
-            b, bad_b = lenient(build(), _Reader)
+            b, bad_b = lenient(build(), Reader)
         self.assertEqual(bad_a, bad_b)
         self.assertGreater(len(a), 700)
         self.assertEqual(build_silo(a).root, build_silo(b).root)

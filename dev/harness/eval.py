@@ -57,6 +57,13 @@ def _import_backend(name: str):
     )
 
 
+if _BACKEND_NAME == "v1":
+    # Codegen spells PLAN v1 law bodies (bootstrap/target_v1.py), so
+    # everything compiled from here on runs on marduk.v1 as emitted.
+    from bootstrap import target as _target
+    from bootstrap.target_v1 import V1 as _V1
+    _target.set_default(_V1)
+
 _backend = _import_backend(_BACKEND_NAME)
 
 bevaluate = _backend.bevaluate

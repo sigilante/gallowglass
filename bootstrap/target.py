@@ -20,8 +20,8 @@ and a one-argument call is ``(0 f x)``, ``A(A(0, f), x)``. They differ in:
   handlers' resume).
 The methods below are the places where they differ.
 
-The current target is per context (:func:`using`); codegen reads it through
-:func:`current`.
+The current target is per context (:func:`using`), with a process default
+(:func:`set_default`); codegen reads it through :func:`current`.
 """
 
 from __future__ import annotations
@@ -116,11 +116,22 @@ class ReaverTarget:
 
 REAVER = ReaverTarget()
 
-_CURRENT: contextvars.ContextVar = contextvars.ContextVar("codegen_target", default=REAVER)
+_CURRENT: contextvars.ContextVar = contextvars.ContextVar("codegen_target", default=None)
+_DEFAULT = REAVER
 
 
 def current() -> Any:
-    return _CURRENT.get()
+    """The target set by the innermost :func:`using`, else the process
+    default (:func:`set_default`; Reaver unless changed)."""
+    return _CURRENT.get() or _DEFAULT
+
+
+def set_default(target) -> None:
+    """Make ``target`` the target wherever no :func:`using` is in force,
+    in every thread.  The test harness sets it once, at import, for
+    ``GALLOWGLASS_BACKEND=v1``."""
+    global _DEFAULT
+    _DEFAULT = target
 
 
 @contextlib.contextmanager

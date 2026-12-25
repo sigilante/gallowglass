@@ -1,63 +1,41 @@
-"""Lower gallowglass codegen output to PLAN v1, and write it out.
+"""PLAN v1 output: read codegen's v1 output into ``marduk.v1`` values,
+link it, and write it out.
 
-The bootstrap's codegen produces Reaver-era PLAN:
-- three opcodes;
-- BPLAN named ops called through the ``<66>`` gateway;
-- law bodies read by Reaver's rules.
+Codegen spells law bodies for PLAN v1 under the v1 target
+(``with bootstrap.target.using(bootstrap.target_v1.V1):``), still building
+with ``dev.harness.plan``'s ``P``/``L``/``A``/``N``.  :class:`Reader` turns
+that into ``marduk.v1`` values by shape alone:
+* outside law bodies, an application is a thunk;
+* inside a law body, the spine is body syntax:
+  - ``[0 x]`` is a quote;
+  - ``[0 f ..]`` is a call;
+  - ``[1 x]`` is a memo;
+  - ``[1 d .. r]`` at the top is a let table;
+  - a natural is a variable when it is in scope and quoted otherwise;
+  - anything else is a constant and is quoted (a bare pin or law at the top
+    of a v1 body would otherwise be a selector).
 
-This pass lowers those values to PLAN v1, as defined in Ben's ``plan.md``. It
-builds ``marduk.v1`` values, and writes them out in two forms:
-
-* **seeds**, per ``seed.md``. A pin's identity is the SHA-256 of its seed, so
-  equality of seeds is the fixed point;
-* **``.plan`` text**, the program notation that ``planspec``, planchez and
-  ``marduk.v1.notation`` read: one definition per distinct pin, dependencies
-  first. It is a view for diffing and reading. The seeds are what count.
-
-Policy, for top-level values (``link``):
+Policy, for top-level values (:func:`link`):
 * every top-level law is pinned (v1 jets fire only on pinned laws);
 * a top-level law is named by its FQ name. When one law is bound to several
   names, the first in ``compiled`` order wins;
 * every top-level value is normalised. A seed holds a value in normal form, so
   a top-level computation runs at compile time.
 
-Values:
-* a natural is itself;
-* ``P(x)`` becomes ``Pin x``, except that a BPLAN wrapper law
-  ``P(L(k, m, <66>("Name" 1 .. k)))`` becomes the v1 primop or
-  ``marduk.v1.intrinsics`` law ``Name``. The wrapper's own name ``m`` (for
-  example ``Core.PLAN.inc``) is dropped: the wrapper and the op are the same
-  function. A pinned natural is data; the old opcode pins ``P(0..2)`` are not
-  emitted by codegen and are not treated as ops;
-* ``L(a, m, b)`` becomes ``Law a m b'``, with the body lowered as below;
-* ``A(<66>, ("Name" x ..))`` becomes a call of that op on the arguments;
-* any other ``A(f, x)`` becomes a thunk of ``f`` applied to ``x``.
+Output, in two forms:
+* **seeds**, per ``seed.md`` (:func:`build_silo`). A pin's identity is the
+  SHA-256 of its seed, so equality of seeds is the fixed point;
+* **``.plan`` text** (:func:`plan_text`), the program notation that
+  ``planspec``, planchez and ``marduk.v1.notation`` read: one definition
+  per distinct pin, dependencies first. It is a view for diffing and
+  reading. The seeds are what count.
 
-Law bodies are read by the legacy rules (``dev.harness.plan.kal`` and
-``judge``) and written by the v1 rules (``plan.md``, "Instantiating a law
-body"):
-* a natural ``b <= n`` is variable ``b``, where ``n`` is the arity plus the
-  lets so far;
-* ``(0 f x)`` is a call, and a chain of calls is flattened to ``(0 f x ..)``;
-* ``(0 x)`` is the constant ``x``;
-* ``(1 v k)`` at the top of a body is a let. A chain of them becomes one v1 let
-  table ``(1 d .. r)``; variable numbering is the same in both;
-* anything else is a constant.
+Ops with no v1 meaning (``bootstrap.v1_ops``): ``Trace`` returns its second
+argument (v1 has no I/O); an RPLAN op raises :class:`Untranslatable` when
+read.
 
-A let binding or a call argument that is itself a call is written by need,
-``(1 x)``: Reaver shares lets and arguments, while a v1 call is by name and
-only a memo is evaluated once.
-
-Every constant is written quoted, ``(0 c)``. Reaver didn't need that, but v1
-does:
-* a bare pin or law as a whole body is a *selector*;
-* a bare ``(2 t)`` is a primop;
-* a bare ``(1 x)`` anywhere is a memo;
-* a natural can become a variable once a let table adds holes.
-
-Ops with no v1 meaning:
-* ``Trace`` becomes a law that returns its second argument (v1 has no I/O);
-* RPLAN (``<82>``) calls raise :class:`Untranslatable`.
+The Reaver->v1 lowering that this module once did is kept as a test oracle,
+``tests/bootstrap/v1_oracle.py``.
 """
 
 from __future__ import annotations
@@ -66,154 +44,27 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from dev.harness.plan import is_app, is_law, is_nat, is_pin, nat_str
+from dev.harness.plan import is_app, is_law, is_nat, is_pin
 
-from marduk.v1 import core, intrinsics, seed as _seed
-from marduk.v1.core import Node, data, primop, LAW, PIN, CLO
+from marduk.v1 import core, seed as _seed
+from marduk.v1.core import Node, data, PIN, LAW, CLO
 
-__all__ = ["Untranslatable", "Lowerer", "link_policy", "link", "Silo",
-           "root_pin", "build_silo", "plan_text"]
+from bootstrap.target_v1 import _NoV1, _spine, _is_table
+from bootstrap.v1_ops import OPS, Untranslatable, _nm
 
-
-class Untranslatable(Exception):
-    """A legacy value with no PLAN v1 translation (RPLAN I/O, bare gateway)."""
-
-
-_BPLAN = 66      # strNat("B")
-_RPLAN = 82      # strNat("R")
+__all__ = ["Untranslatable", "OPS", "Reader", "read", "link_policy", "link",
+           "link_with", "Silo", "root_pin", "build_silo", "plan_text"]
 
 
-def _nm(s: str) -> int:
-    return int.from_bytes(s.encode(), "little")
-
-
-def _law(arity: int, name: str, body) -> Node:
-    return core.pin(core.law(arity, _nm(name), body))
-
-
-def _q(x):
-    return data(0, x)
-
-
-def _call(f, *xs):
-    return data(0, f, *xs)
-
-
-# The v1 value for each BPLAN op, by name, and its arity.
-OPS: dict[str, tuple[Any, int]] = {
-    "Pin": (primop(0), 1),
-    # Reaver's BPLAN Law takes (a name body), in v1's op 1 order (arity name
-    # body), but makes a law of arity a+1 (Plan.hs: L (nat a + 1) m b).
-    "Law": (_law(3, "Law", _call(_q(primop(1)), _call(_q(primop(3)), 1), 2, 3)), 3),
-    "Force": (primop(2), 1),
-    "Inc": (primop(3), 1),
-    # Reaver's Elim has no first argument; v1's first is unused.
-    "Elim": (_law(6, "Elim", _call(_q(primop(4)), _q(0), 1, 2, 3, 4, 5, 6)), 6),
-    "Trace": (_law(2, "Trace", 2), 2),
-}
-for _name, _val in intrinsics.INTRINSICS.items():
-    OPS[_name] = (_val, intrinsics.ARITY[_name])
-
-
-
-def _spine(v):
-    """Flatten a legacy App spine: (head, [args])."""
-    args = []
-    while is_app(v):
-        args.append(v.arg)
-        v = v.fun
-    args.reverse()
-    return v, args
-
-
-def _is_gateway(v, opcode: int) -> bool:
-    return is_pin(v) and is_nat(v.val) and v.val == opcode
-
-
-def _op_call_parts(inner_head, inner_args):
-    """The op and arguments of a gateway call ``<66> ("Name" x ..)``."""
-    if not is_nat(inner_head):
-        raise Untranslatable(f"BPLAN call with non-nat name {inner_head!r}")
-    name = nat_str(inner_head)
-    if name not in OPS:
-        raise Untranslatable(f"BPLAN op {name!r} has no v1 translation")
-    op, k = OPS[name]
-    if k != len(inner_args):
-        raise Untranslatable(f"BPLAN op {name} wants {k} args, got {len(inner_args)}")
-    return op, inner_args
-
-
-def _unquote(e):
-    if is_app(e) and is_nat(e.fun) and e.fun == 0:
-        return e.arg
-    return e
-
-
-def _body_spine(e):
-    """Flatten a legacy body call chain ``(0 (0 f x) y)``: (f, [x, y])."""
-    args = []
-    while is_app(e) and is_app(e.fun) and is_nat(e.fun.fun) and e.fun.fun == 0:
-        args.append(e.arg)
-        e = e.fun.arg
-    if not args:
-        raise ValueError("not a call")
-    args.reverse()
-    return e, args
-
-
-def _wrapper_op(law):
-    """If ``law`` is a BPLAN wrapper ``L(k, "Name", <66>("Name" 1..k))``,
-    the v1 op it stands for; else None."""
-    if not is_nat(law.name):
-        return None
-    try:
-        h, args = _body_spine(law.body)
-    except ValueError:
-        return None
-    if len(args) != 1 or not _is_gateway(_unquote(h), _BPLAN):
-        return None
-    try:
-        ih, iargs = _body_spine(args[0])
-    except ValueError:
-        return None
-    ih = _unquote(ih)
-    if not is_nat(ih) or iargs != list(range(1, law.arity + 1)):
-        return None
-    name = nat_str(ih)
-    if name not in OPS or OPS[name][1] != law.arity:
-        return None
-    return OPS[name][0]
-
-
-def _is_quote(x) -> bool:
-    """Whether the v1 body expression ``x`` is a quoted constant ``(0 c)``."""
-    x = core.deref(x)
-    return (type(x) is Node and x.k == CLO and core.deref(x.x) == 0
-            and len(x.y) == 1)
-
-
-def _is_const_expr(e, n: int) -> bool:
-    """Whether the legacy body expression ``e`` is a constant (not a
-    variable or a call)."""
-    if is_nat(e):
-        return e > n
-    if is_app(e) and is_app(e.fun) and is_nat(e.fun.fun) and e.fun.fun == 0:
-        return False
-    return True
-
-
-class Lowerer:
-    """Reaver-form values to v1 values.  Apps become thunks and are not
-    run, but building a pin evaluates its contents (``core.pin``) and
-    building a law normalises its name and body (``core.law``), so
-    constants inside a pinned value or a law body are evaluated here, and
-    a divergent one does not return.
+class Reader:
+    """Values built by codegen under :data:`bootstrap.target_v1.V1`, as
+    ``marduk.v1`` values, read by shape (module docstring).  Apps become
+    thunks and are not run; building a pin or a law evaluates its contents.
 
     ``names`` maps ``id(law)`` to the name nat to give that law instead of
     its own; ``pinned`` holds the ids of bare laws to pin.  ``memo`` maps
-    ``id(legacy)`` to ``(legacy, v1)`` (the legacy object is kept so its id
-    is not reused); pass a dict to share it.  Sharing v1 values across
-    evaluations is sound: PLAN is pure.
+    ``id(value)`` to ``(value, v1)`` (the value is kept so its id is not
+    reused); pass a dict to share it.
     """
 
     def __init__(self, names: dict[int, int] | None = None,
@@ -226,6 +77,8 @@ class Lowerer:
     def value(self, v):
         if type(v) is int or isinstance(v, Node):
             return v
+        if isinstance(v, _NoV1):
+            raise Untranslatable(v.why)
         hit = self.memo.get(id(v))
         if hit is not None and hit[0] is v:
             return hit[1]
@@ -234,85 +87,58 @@ class Lowerer:
         return out
 
     def _value(self, v):
+        if is_nat(v):
+            return int(v)
         if is_pin(v):
             x = v.val
-            if is_nat(x):
-                # A pinned natural is data (e.g. a pin-wrapped nullary
-                # constructor).  Codegen no longer emits the old opcode
-                # pins P(0)/P(1)/P(2); it calls Pin/Law/Elim by name.
-                if x in (_BPLAN, _RPLAN):
-                    raise Untranslatable(f"bare gateway pin <{x}>")
-                return core.pin(x)
-            if is_law(x):
-                op = _wrapper_op(x)
-                if op is not None:
-                    return op
-                if id(x) in self.pinned:
-                    # value(x) is already this law's pin; pinning again
-                    # would give a second identity.
-                    return self.value(x)
+            if is_nat(x) and int(x) in (_nm("B"), _nm("R")):
+                raise Untranslatable(f"gateway pin <{int(x)}>: Reaver output (compile under target_v1.V1)")
+            if is_law(x) and id(x) in self.pinned:
+                return self.value(x)
+            if isinstance(x, Node) and x.k == PIN:
+                return x            # a v1 op, already a pin
             return core.pin(self.value(x))
         if is_law(v):
             name = self.names.get(id(v), v.name)
             out = core.law(v.arity, self.value(name), self.body(v.body, v.arity))
             return core.pin(out) if id(v) in self.pinned else out
         if is_app(v):
-            h, args = _spine(v)
-            if _is_gateway(h, _RPLAN):
-                raise Untranslatable("RPLAN call (I/O) has no v1 translation")
-            if _is_gateway(h, _BPLAN) and args:
-                ih, iargs = _spine(args[0])
-                op, xs = _op_call_parts(ih, iargs)
-                return core._thunks(op, [self.value(x) for x in xs + args[1:]])
-            return core._thunks(self.value(h), [self.value(x) for x in args])
-        raise TypeError(f"Lowerer: unknown legacy value {v!r}")
+            h, items = _spine(v)
+            return core._thunks(self.value(h), [self.value(i) for i in items])
+        raise TypeError(f"Reader: unknown value {v!r}")
 
     def body(self, b, n: int):
-        """A legacy law body of arity ``n``, as a v1 body."""
-        ds = []
-        while (is_app(b) and is_app(b.fun) and is_nat(b.fun.fun)
-               and b.fun.fun == 1):
-            # Each binding at its own depth, as Reaver reads it.  v1 let
-            # tables are recursive, but a binding lowered here refers only
-            # to variables it could see, and every other natural is quoted.
-            ds.append(self.shared(b.fun.arg, n))
-            n += 1
-            b = b.arg
-        r = self.expr(b, n)
-        return data(1, *ds, r) if ds else r
-
-    def shared(self, e, n: int):
-        """``e`` by need: ``(1 e')`` unless it is a variable or a
-        constant.  Reaver shares lets and arguments; a v1 call is by name,
-        and only a memo is evaluated once."""
-        x = self.expr(e, n)
-        if type(x) is int or _is_quote(x):
-            return x
-        return data(1, x)
+        if _is_table(b):
+            _, items = _spine(b)
+            ds, r = items[:-1], items[-1]
+            # Each binding at its own depth, as codegen built it.
+            out = [self.expr(d, n + i) for i, d in enumerate(ds)]
+            return data(1, *out, self.expr(r, n + len(ds)))
+        return self.expr(b, n)
 
     def expr(self, e, n: int):
         if is_nat(e):
-            return e if e <= n else _q(e)
+            return int(e) if e <= n else data(0, int(e))
+        if isinstance(e, Node):
+            return data(0, e)
         if is_app(e):
-            if is_app(e.fun) and is_nat(e.fun.fun) and e.fun.fun == 0:
-                h, args = _body_spine(e)
-                hc = _unquote(h) if _is_const_expr(h, n) else None
-                if hc is not None and _is_gateway(hc, _RPLAN):
-                    raise Untranslatable("RPLAN call (I/O) has no v1 translation")
-                if hc is not None and _is_gateway(hc, _BPLAN):
-                    # (0 <66> ("Name" x ..) extra ..): the op call, applied on.
-                    try:
-                        ih, iargs = _body_spine(args[0])
-                    except ValueError:
-                        raise Untranslatable("BPLAN gateway applied to a non-call")
-                    if not _is_const_expr(ih, n):
-                        raise Untranslatable("BPLAN op name is not a constant")
-                    op, xs = _op_call_parts(_unquote(ih), iargs)
-                    return _call(_q(op), *[self.shared(x, n) for x in xs + args[1:]])
-                return _call(self.expr(h, n), *[self.shared(x, n) for x in args])
-            if is_nat(e.fun) and e.fun == 0:
-                return _q(self.value(e.arg))
-        return _q(self.value(e))
+            h, items = _spine(e)
+            if is_nat(h) and h == 0:
+                if len(items) == 1:
+                    return data(0, self.value(items[0]))
+                return data(0, *[self.expr(i, n) for i in items])
+            if is_nat(h) and h == 1:
+                if len(items) == 1:
+                    return data(1, self.expr(items[0], n))
+                raise ValueError("a let table below the top of a law body")
+        return data(0, self.value(e))
+
+
+def read(v, names: dict[int, int] | None = None, pinned: set[int] | None = None):
+    """``v``, built under :data:`bootstrap.target_v1.V1`, as a
+    ``marduk.v1`` value (lazy)."""
+    return Reader(names, pinned).value(v)
+
 
 
 def _top_law(v):
@@ -340,18 +166,19 @@ def link_policy(compiled: dict[str, Any], names: dict[int, int],
 
 
 def link(compiled: dict[str, Any], *, by_need: bool = True) -> dict[str, Any]:
-    """Each top-level value of ``compiled`` (FQ name -> Reaver-form value),
-    lowered by :func:`link_policy` and normalised: a seed holds a normal
-    value, so a top-level computation runs here, at compile time, and one
-    that diverges does not return.
+    """Each top-level value of ``compiled`` (FQ name -> value built under
+    :data:`bootstrap.target_v1.V1`), read by :class:`Reader` with
+    :func:`link_policy` and normalised: a seed holds a normal value, so a
+    top-level computation runs here, at compile time, and one that
+    diverges does not return.
 
     Normalisation runs on marduk.v1 with memoisation set to ``by_need``
     for the call and restored after.  It uses whatever jets are registered
     (``marduk.v1.jets``); without them arithmetic runs as written (unary
     for Peano code), which changes time, not results.  Errors name the
-    binding."""
-    return link_with(compiled, lambda names, pinned: Lowerer(names=names, pinned=pinned),
-                     by_need=by_need)
+    binding; Reaver output (a BPLAN gateway pin) raises
+    :class:`Untranslatable`."""
+    return link_with(compiled, Reader, by_need=by_need)
 
 
 def link_with(compiled: dict[str, Any], reader, *, by_need: bool = True) -> dict[str, Any]:
@@ -361,14 +188,14 @@ def link_with(compiled: dict[str, Any], reader, *, by_need: bool = True) -> dict
     pinned: set[int] = set()
     keep: list = []
     link_policy(compiled, names, pinned, keep)
-    lo = reader(names, pinned)
+    rd = reader(names, pinned)
     out = {}
     was = core.memoize_enabled()
     core.set_memoize(by_need)
     try:
         for fq, v in compiled.items():
             try:
-                out[fq] = core.norm(lo.value(v))
+                out[fq] = core.norm(rd.value(v))
             except Untranslatable as e:
                 raise Untranslatable(f"{fq}: {e}") from e
             except (core.PlanCrash, core.PlanDiverge, core.PlanTooDeep) as e:

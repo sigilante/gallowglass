@@ -223,8 +223,24 @@ goes. Stages:
     as a quote of 0, so it evaluates to 0, on Reaver and through the
     Lowerer alike; under `V1Target` it is quoted.  The Reaver target
     keeps `const` as the identity, for byte identity.
-- **C (next):** the harness's v1 backend and `emit_v1`'s public `link`
-  compile under `V1Target`; the Reaver->v1 `Lowerer` moves to tests.
+- **C (in progress, 2026-12-25):** `bootstrap/v1_ops.py` holds `OPS`
+  and `Untranslatable`; `emit_v1` has the public `Reader`, `link` (v1
+  codegen output only; a Reaver gateway pin raises), silo and `.plan`
+  text; the `Lowerer` is `tests/bootstrap/v1_oracle.py`.
+  `GALLOWGLASS_BACKEND=v1` makes V1 the process default target
+  (`target.set_default`), and the harness reads with `Reader`.
+  - Default backend: full suite 1456 passed, 0 failed.
+  - Shadow set: 36 failures beyond the 12 stale-jet ones (#115), plus
+    `test_jupyter_kernel.py` failing at collection. Two causes, both tests
+    or tools assuming Reaver output:
+    - 30 tests run compiled code on the raw Reaver evaluator
+      (`dev.harness.plan.evaluate`) or hand-built Reaver laws
+      (`make_bplan_law`): `test_core_{option,pair,result,list}`,
+      `test_m11`. Before C they passed under `GALLOWGLASS_BACKEND=v1`
+      only because they never reached v1.
+    - PinIds: `bootstrap.pin.compute_pin_id` serialises a Reaver-era seed,
+      which cannot hold v1 op nodes (`test_pin_prelude`, and
+      `mcp_server.load_prelude` for the Jupyter kernel).
 - **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
   and op builders), checked by the GLS emitter against the Python one.
 
@@ -245,3 +261,4 @@ goes. Stages:
 - 2026-12-24: review fixes (sharing, pins, opcode pins, Law arity, root pin, .plan text, CI).
 - 2026-12-24: codegen targets: stage A (Reaver, byte-identical) and stage B (V1Target, seed-identical to the oracle).
 - 2026-12-25: stage B review fixes (const, subst, link_with, oracle cases).
+- 2026-12-25: stage C part 1 (Reader in emit_v1, Lowerer to tests, v1 default target in the harness).
