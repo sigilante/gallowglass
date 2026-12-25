@@ -38,7 +38,7 @@ from dev.harness.plan import A, N, is_app, is_law, is_nat, is_pin
 from marduk.v1 import core
 from marduk.v1.core import Node, data, PIN
 
-from bootstrap.emit_v1 import OPS, Untranslatable, link_policy
+from bootstrap.emit_v1 import OPS, Untranslatable, link_with
 
 __all__ = ["V1Target", "V1", "read", "link", "Untranslatable"]
 
@@ -119,6 +119,25 @@ class V1Target:
     def let(self, rhs, body):
         rest = _spine(body)[1] if _is_table(body) else [body]
         return _build(N(1), [self._share(rhs)] + list(rest))
+
+    def subst(self, body, idx: int, repl):
+        """``body`` with the variable ``idx`` replaced by the body
+        expression ``repl``, respelled: a call whose head becomes a call
+        is flattened, and an argument or binding that becomes a call is
+        shared.  Quotes are constants and are left alone; a v1 literal is
+        always quoted, so a bare natural is always a variable."""
+        if is_nat(body):
+            return repl if body == idx else body
+        if _is_call(body):
+            _, items = _spine(body)
+            return self.call(*[self.subst(i, idx, repl) for i in items])
+        if _is_table(body):
+            _, items = _spine(body)
+            ds = [self._share(self.subst(d, idx, repl)) for d in items[:-1]]
+            return _build(N(1), ds + [self.subst(items[-1], idx, repl)])
+        if _is_body_form(body, 1, 1, 1):
+            return A(N(1), self.subst(body.arg, idx, repl))
+        return body
 
     def prim(self, name: str, arity: int, rplan: bool = False):
         if rplan:
@@ -215,20 +234,4 @@ def read(v, names: dict[int, int] | None = None, pinned: set[int] | None = None)
 
 def link(compiled: dict[str, Any], *, by_need: bool = True) -> dict[str, Any]:
     """As :func:`bootstrap.emit_v1.link`, for output built under :data:`V1`."""
-    names: dict[int, int] = {}
-    pinned: set[int] = set()
-    keep: list = []
-    link_policy(compiled, names, pinned, keep)
-    rd = _Reader(names, pinned)
-    out = {}
-    was = core.memoize_enabled()
-    core.set_memoize(by_need)
-    try:
-        for fq, v in compiled.items():
-            try:
-                out[fq] = core.norm(rd.value(v))
-            except Untranslatable as e:
-                raise Untranslatable(f"{fq}: {e}") from e
-    finally:
-        core.set_memoize(was)
-    return out
+    return link_with(compiled, _Reader, by_need=by_need)

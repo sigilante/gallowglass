@@ -15,9 +15,9 @@ from bootstrap.emit_v1 import build_silo, link as link_reaver
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import resolve
-from bootstrap.target_v1 import V1, link as link_v1, _Reader
+from bootstrap.target_v1 import V1, link as link_v1, read, _Reader, _NoV1
 from dev.harness.plan import N
-from marduk.v1 import core, notation
+from marduk.v1 import core, jets as v1jets, notation
 
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 50_000))
 
@@ -54,6 +54,30 @@ def _both(build):
     return a, b
 
 
+_EFF = ('eff Yield {\n  yield_val : Nat → Nat\n}\n'
+        'let comp = xx ← yield_val 10 in yield_val xx\n'
+        'let idf = λ q → q\nlet app = λ g x → g x\n')
+# resume in head, argument, passed-as-function and let positions; deep
+# and once.
+_HANDLERS = {
+    'head': 'let result = handle comp {\n  | return rr → rr\n  | yield_val vv kk → kk 99\n}',
+    'arg': 'let result = handle comp {\n  | return rr → rr\n  | yield_val vv kk → idf (kk 99)\n}',
+    'passed': 'let result = handle comp {\n  | return rr → rr\n  | yield_val vv kk → app kk 99\n}',
+    'once': 'let result = handle comp {\n  | return rr → rr\n  | once yield_val vv kk → kk 99\n}',
+    'let': 'let result = handle comp {\n  | return rr → rr\n  | yield_val vv kk → let j = kk in j 3\n}',
+    'let2': 'let result = handle comp {\n  | return rr → rr\n  | yield_val vv kk → let j = kk in let i = j in i 4\n}',
+}
+
+
+def _run_cps(comp):
+    """A handled computation's result: applied to the null dispatch and the
+    identity continuation, as tests/bootstrap/test_codegen.py's run_cps."""
+    from dev.harness.plan import L, P
+    nd = read(L(3, 0, P(N(0))))
+    io = read(L(2, 0, N(2)))
+    return core.norm(core._thunks(comp, [nd, io]))
+
+
 class TestShapes(unittest.TestCase):
     """The v1 body spellings (bootstrap/target_v1.py docstring)."""
 
@@ -66,6 +90,14 @@ class TestShapes(unittest.TestCase):
     def test_lets_are_one_table(self):
         b = V1.let(V1.call(N(1), N(1)), V1.let(N(2), N(3)))
         self.assertEqual(_body(b), '1[1[[1 1]] 2 3]')
+
+    def test_subst_respells(self):
+        k = V1.call(N(1), N(2))
+        # head: flattened; argument and binding: shared; quote: untouched.
+        self.assertEqual(_body(V1.subst(V1.call(N(9), N(3)), 9, k)), '[1 2 3]')
+        self.assertEqual(_body(V1.subst(V1.call(N(3), N(9)), 9, k)), '[3 1[[1 2]]]')
+        self.assertEqual(_body(V1.subst(V1.let(N(9), N(3)), 9, k)), '1[1[[1 2]] 3]')
+        self.assertEqual(_body(V1.subst(V1.quote(N(9)), 9, k)), '[9]')
 
     def test_literals_are_quoted(self):
         self.assertEqual(_body(V1.lit(7, 1), 1), '[7]')
@@ -112,6 +144,8 @@ class TestAgainstEmitV1(unittest.TestCase):
                     bad.add(fq)
             return out, bad
 
+        saved = dict(v1jets._REGISTRY)
+        self.addCleanup(self._restore_jets, saved)
         rc = build()
         hv1.register_jets(rc)
         a, bad_a = lenient(rc, lambda n, p: Lowerer(names=n, pinned=p))
@@ -121,6 +155,29 @@ class TestAgainstEmitV1(unittest.TestCase):
         self.assertGreater(len(a), 700)
         self.assertEqual(build_silo(a).root, build_silo(b).root)
 
+    @staticmethod
+    def _restore_jets(saved):
+        v1jets.clear_jets()
+        for (name, arity), fn in saved.items():
+            v1jets.register_jet(name, arity, fn)
+
+    def test_global_tuple(self):
+        src = 'let tup = (3, 4, 5)\nlet fget = λ x → tup\nlet main = fget 0'
+        with target.using(V1):
+            v = link_v1(_compile(src))
+        self.assertEqual(_show(v['Test.main']), _show(v['Test.tup']))
+
+    def test_top_level_match(self):
+        for k, want in ((0, 10), (3, 20)):
+            with self.subTest(k=k), target.using(V1):
+                v = link_v1(_compile(f'let main = match {k} {{ | 0 → 10 | _ → 20 }}'))
+                self.assertEqual(v['Test.main'], want)
+
+    def test_prim_arity(self):
+        self.assertNotIsInstance(V1.prim('Add', 2), _NoV1)
+        self.assertIsInstance(V1.prim('Add', 3), _NoV1)
+        self.assertIsInstance(V1.prim('Add', 2, rplan=True), _NoV1)
+
     def test_snippets(self):
         srcs = [
             'let main = 42',
@@ -129,11 +186,38 @@ class TestAgainstEmitV1(unittest.TestCase):
             'let pick = λ t → match t { | Aa → 0 | Bb n → n | Cc a b → b }\n'
             'let main = pick (Cc 1 2)',
             'let chain = λ n → let m = n in let k = m in k\nlet main = chain 5',
-        ]
+            # Global values placed in a body are constants (bconst).
+            'let txt = "ab"\nlet fget = λ x → txt\nlet main = fget 0',
+            'type P = | MkP Nat Nat\nlet tup = MkP 1 2\nlet fget = λ x → tup\nlet main = fget 0',
+            'let tup = (3, 4, 5)\nlet fget = λ x → tup\nlet main = fget 0',
+            # Top-level matches (elim_top).
+            'let main = match 0 { | 0 → 10 | _ → 20 }',
+            'let main = match 3 { | 0 → 10 | _ → 20 }',
+        ] + [_EFF + h for h in _HANDLERS.values()]
         for src in srcs:
             with self.subTest(src=src):
                 a, b = _both(lambda: _compile(src))
                 self.assertEqual(a.root, b.root)
+
+    def test_one_byte_text_global(self):
+        # "a" is (1 97): raw in a v1 body it would read as a memo of 97.
+        src = 'let txt = "a"\nlet fget = λ x → txt\nlet main = fget 0'
+        with target.using(V1):
+            v = link_v1(_compile(src))
+        self.assertEqual(_show(v['Test.main']), _show(v['Test.txt']))
+
+    def test_handlers(self):
+        # resume is substituted after the arm body is spelled (subst).
+        want = {'head': 99, 'arg': 99, 'passed': 99, 'once': 0, 'let': 3, 'let2': 4}
+        outer = ('\nlet result2 = handle result {\n  | return rr → rr\n'
+                 '  | yield_val vv kk → kk 0\n}')
+        for k, h in _HANDLERS.items():
+            with self.subTest(k):
+                src = _EFF + h + (outer if k == 'once' else '')
+                with target.using(V1):
+                    v = link_v1(_compile(src))
+                got = v['Test.result2' if k == 'once' else 'Test.result']
+                self.assertEqual(_run_cps(got), want[k])
 
     def test_evaluation(self):
         with target.using(V1):

@@ -350,11 +350,18 @@ def link(compiled: dict[str, Any], *, by_need: bool = True) -> dict[str, Any]:
     (``marduk.v1.jets``); without them arithmetic runs as written (unary
     for Peano code), which changes time, not results.  Errors name the
     binding."""
+    return link_with(compiled, lambda names, pinned: Lowerer(names=names, pinned=pinned),
+                     by_need=by_need)
+
+
+def link_with(compiled: dict[str, Any], reader, *, by_need: bool = True) -> dict[str, Any]:
+    """:func:`link`, with ``reader(names, pinned)`` making the object whose
+    ``value`` turns a compiled value into a ``marduk.v1`` value."""
     names: dict[int, int] = {}
     pinned: set[int] = set()
     keep: list = []
     link_policy(compiled, names, pinned, keep)
-    lo = Lowerer(names=names, pinned=pinned)
+    lo = reader(names, pinned)
     out = {}
     was = core.memoize_enabled()
     core.set_memoize(by_need)

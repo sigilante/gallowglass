@@ -6,15 +6,18 @@ one codegen can emit either PLAN dialect:
 
 * :class:`ReaverTarget`: Reaver's PLAN (``vendor/reaver/src/hs/Plan.hs``).
   This is the default and reproduces codegen's historical output exactly.
-* a PLAN v1 target (``plan.md``), to come. Until then
-  ``bootstrap/emit_v1.py`` lowers Reaver output to v1 after codegen.
+* :class:`bootstrap.target_v1.V1Target`: PLAN v1 (``plan.md``).
+  ``bootstrap/emit_v1.py`` lowers Reaver output to v1 after codegen; the
+  two must agree seed for seed (``tests/bootstrap/test_target_v1.py``).
 
 In body syntax, both dialects quote a constant as ``(0 x)``, ``A(0, x)``,
 and a one-argument call is ``(0 f x)``, ``A(A(0, f), x)``. They differ in:
 * calls with more arguments;
 * lets;
-* raw constants;
-* named primitive ops.
+* raw constants (``const``);
+* named primitive ops;
+* respelling a body after a substitution (``subst``, for effect
+  handlers' resume).
 The methods below are the places where they differ.
 
 The current target is per context (:func:`using`); codegen reads it through
@@ -75,6 +78,16 @@ class ReaverTarget:
     def let(self, rhs, body):
         """``(1 rhs body)``: bind ``rhs`` to the next variable in ``body``."""
         return A(A(N(1), rhs), body)
+
+    def subst(self, body, idx: int, repl):
+        """``body`` with the natural ``idx`` replaced by the body
+        expression ``repl`` (codegen's virtual resume index).  Walks the
+        App spine, not into pins or laws (another scope)."""
+        if isinstance(body, int):
+            return repl if body == idx else body
+        if isinstance(body, A):
+            return A(self.subst(body.fun, idx, repl), self.subst(body.arg, idx, repl))
+        return body
 
     # Named primitive ops.  Reaver calls them through a gateway pin:
     # ``<66> ("Name" args..)`` for BPLAN, ``<82>`` for RPLAN.

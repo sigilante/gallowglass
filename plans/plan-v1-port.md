@@ -208,6 +208,21 @@ goes. Stages:
   harness's Python jets for its compile-time computations (without them
   `link` runs unary arithmetic for minutes); they serve both sides alike.
   Mutating the memo rule or call flattening fails the oracle tests.
+- **B review fixes (2026-12-25, Smith and Elf):**
+  - Global values placed raw in a body (a one-byte text `(1 97)` read as a
+    memo of 97) now go through `const` (`bconst`).
+  - Effect handlers' resume substitution ran after spelling, in Reaver's
+    shape: now `target.subst`, which respells under v1.
+  - One `link` (`emit_v1.link_with`), so errors name the binding.
+  - Oracle cases added: handlers with resume in head, argument, passed,
+    let and `once` positions; text and tuple globals; top-level matches.
+    Each of these mutants now fails a test: `elim_top` z/m swap, the
+    `prim` arity check, `const` as identity, `subst` without flattening
+    or sharing, and one cache for both targets.
+  - Known, not changed: a raw global `""` (`(0 0)`) in a Reaver body reads
+    as a quote of 0, so it evaluates to 0, on Reaver and through the
+    Lowerer alike; under `V1Target` it is quoted.  The Reaver target
+    keeps `const` as the identity, for byte identity.
 - **C (next):** the harness's v1 backend and `emit_v1`'s public `link`
   compile under `V1Target`; the Reaver->v1 `Lowerer` moves to tests.
 - **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
@@ -229,3 +244,4 @@ goes. Stages:
 - 2026-12-24: lowering pass `bootstrap/emit_v1.py`; vendor marduk 0.3.0; v1 shadow CI job.
 - 2026-12-24: review fixes (sharing, pins, opcode pins, Law arity, root pin, .plan text, CI).
 - 2026-12-24: codegen targets: stage A (Reaver, byte-identical) and stage B (V1Target, seed-identical to the oracle).
+- 2026-12-25: stage B review fixes (const, subst, link_with, oracle cases).

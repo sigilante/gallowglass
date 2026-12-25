@@ -104,6 +104,12 @@ def bquote(x):
     return _target.current().quote(x)
 
 
+def bconst(x):
+    """The constant value ``x`` (a global's pin, law or application) in a
+    law body: Reaver places it raw, v1 quotes it."""
+    return _target.current().const(x)
+
+
 def blet(rhs, body):
     """``(1 rhs body)``: a let in a law body, as the current target spells
     it."""
@@ -124,22 +130,6 @@ class _PerTarget:
         if t not in self._cache:
             self._cache[t] = self._build()
         return self._cache[t]
-
-
-def _subst_virtual_resume(expr: Any, virtual_idx: int, replacement: Any) -> Any:
-    """Replace N(virtual_idx) with replacement in a PLAN expression tree.
-
-    Only recurses through App nodes; does not enter Law or Pin (different scope).
-    Used to substitute the virtual resume index with the actual open-continuation
-    application in dispatch arm bodies.
-    """
-    if isinstance(expr, int):
-        return replacement if expr == virtual_idx else expr
-    if isinstance(expr, A):
-        return A(_subst_virtual_resume(expr.fun, virtual_idx, replacement),
-                 _subst_virtual_resume(expr.arg, virtual_idx, replacement))
-    # L, P — don't recurse (different scope / pinned content)
-    return expr
 
 
 # ---------------------------------------------------------------------------
@@ -1307,7 +1297,7 @@ class Compiler:
                 # returns them as-is.  Pinning them creates Pin(App(...)) which the
                 # evaluator can't exec when later saturated.
                 if is_app(val) or is_pin(val):
-                    return val
+                    return bconst(val)
                 return P(val)
 
         # Last resort: try with module prefix stripped (for builtins)
@@ -1329,7 +1319,7 @@ class Compiler:
             if is_nat(val):
                 return self._compile_nat_literal(val, env)
             if is_app(val) or is_pin(val):
-                return val
+                return bconst(val)
             return P(val)
 
         raise CodegenError(
@@ -1454,7 +1444,7 @@ class Compiler:
         if is_nat(val):
             return self._compile_nat_literal(val, env)
         if is_app(val) or is_pin(val):
-            return val
+            return bconst(val)
         return P(val)
 
     def _type_to_instance_key(self, ty: Any) -> str | None:
@@ -3616,7 +3606,7 @@ class Compiler:
             else:
                 # Deep: resume = k_open(dispatch_current) — handler reinstalled
                 resume_expr = bapp(N(k_idx), dispatch_current)
-            body_val = _subst_virtual_resume(body_val, self._RESUME_VIRTUAL_IDX, resume_expr)
+            body_val = _target.current().subst(body_val, self._RESUME_VIRTUAL_IDX, resume_expr)
             tag_val_pairs.append((tag, body_val))
 
         tag_val_pairs.sort(key=lambda t: t[0])
