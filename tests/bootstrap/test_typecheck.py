@@ -664,8 +664,7 @@ let dummy : Nat = 0
 
 def test_ast_to_mono_tyeffect_builds_tcomp():
     """A type annotation {IO} Nat compiles to TComp(TRow({'IO':[]}, None), Nat)."""
-    src = 'let fn1 : Nat → {IO} Nat = λ nn → nn'
-    # Should type-check without error (permissive: effects not enforced at call site)
+    src = 'let fn1 : Nat → {IO} Nat = λ nn → pure nn'
     te = pipeline(src)
     assert 'Test.fn1' in te
     s = te['Test.fn1']
@@ -677,7 +676,7 @@ def test_ast_to_mono_tyeffect_builds_tcomp():
 def test_trow_open_unifies_with_closed():
     """{IO | r} unifies with {IO} (r constrained to empty)."""
     src = '''
-let use_io : Nat → {IO} Nat = λ nn → nn
+let use_io : Nat → {IO} Nat = λ nn → pure nn
 let wrapper : Nat → {IO | r} Nat = use_io
 '''
     te = pipeline(src)
@@ -687,7 +686,7 @@ def test_trow_closed_mismatch_error():
     """Closed row {IO} vs closed row {State s} is a type error."""
     src = '''
 eff State s { get : ⊤ → s }
-let bad : Nat → {IO} Nat = λ nn → nn
+let bad : Nat → {IO} Nat = λ nn → pure nn
 let also_bad : Nat → {State Nat} Nat = bad
 '''
     check_error(src, 'closed effect row missing')
@@ -699,9 +698,9 @@ eff Noop {
   noop : ⊤ → ⊤
 }
 let run_noop : Nat → Nat
-  = λ nn → handle nn {
+  = λ nn → run (handle (pure nn) {
       | return xx → xx
-    }
+    })
 '''
     te = pipeline(src)
     s = te['Test.run_noop']
@@ -715,10 +714,10 @@ eff Counter {
   tick : Nat → Nat
 }
 let step : Nat → Nat
-  = λ nn → handle nn {
+  = λ nn → run (handle (tick nn) {
       | return xx  → xx
       | tick vv kk → kk vv
-    }
+    })
 '''
     te = pipeline(src)
     assert 'Test.step' in te
@@ -739,7 +738,7 @@ let bad_handler : Nat → Nat
 
 def test_row_var_generalized():
     """A function with an open row variable in its type gets it generalized."""
-    src = 'let passthru : Nat → {IO | r} Nat = λ nn → nn'
+    src = 'let passthru : Nat → {IO | r} Nat = λ nn → pure nn'
     te = pipeline(src)
     s = te['Test.passthru']
     assert isinstance(s.body, TArr)
@@ -913,8 +912,7 @@ def test_b5_abort_in_effect_row_is_rejected():
     """`Abort` must never appear in an effect row.  CLAUDE.md gospel."""
     src = '''
 eff Bomb { boom : Nat → Nat }
-let bomb : {Bomb, Abort | r} Nat = 42
-let main : Nat = bomb
+let bomb : {Bomb, Abort | r} Nat = pure 42
 '''
     _expect_typecheck_error(src, 'Abort')
 
@@ -935,12 +933,6 @@ let main : Nat = wrap 5
     _expect_typecheck_error(src, 'External')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='D12: effects are not checked at call sites; a function annotated '
-           'pure may perform an effect (spec/05-type-system.md E0003, '
-           'AUDIT.md D12)',
-)
 def test_d12_unhandled_effect_in_pure_function_is_rejected():
     """A function whose annotation has no effect row must not perform an
     effect operation.  `spec/05-type-system.md` defines this as E0003."""
@@ -949,6 +941,92 @@ eff Counter { tick : Nat → Nat }
 let leak : Nat → Nat = λ nn → tick nn
 '''
     _expect_typecheck_error(src, 'Counter')
+
+
+# ---------------------------------------------------------------------------
+# Effect rows are enforced (issue #113)
+# ---------------------------------------------------------------------------
+#
+# A computation is a CPS value at run time, so a computation type never
+# unifies with a plain type; a do-bind unions the rows of its two sides;
+# `pure` and `run` are typed; `handle` discharges exactly its arms' effects.
+
+_KNOW = """eff Know {
+  read : Nat → Nat
+}
+eff Observe {
+  peek : Nat → Nat
+}
+"""
+
+_HANDLE_READ = """handle (read nn) {
+  | return rr → rr
+  | read qq kk → kk 7
+}"""
+
+
+def test_113_computation_is_not_a_plain_value():
+    check_error(_KNOW + 'let bad : Nat → Nat = λ nn → read nn\n',
+                'a computation is not a plain value')
+
+
+def test_113_arithmetic_on_a_computation_is_rejected():
+    check_error(_KNOW + 'let bad : Nat → {Know | r} Nat = λ nn → (read nn) + 1\n',
+                'cannot unify')
+
+
+def test_113_bind_keeps_the_rhs_row():
+    check_error(_KNOW + 'let bad : Nat → {Know} Nat = λ nn → vv ← peek nn in read vv\n',
+                'closed effect row missing: Observe')
+
+
+def test_113_bind_with_both_effects_listed():
+    te = pipeline(_KNOW + 'let ok : Nat → {Know, Observe} Nat = λ nn → vv ← peek nn in read vv\n')
+    assert 'Test.ok' in te
+
+
+def test_113_pure_ends_a_do_chain():
+    te = pipeline(_KNOW + 'let good : Nat → {Know | r} Nat = λ nn → vv ← read nn in pure vv\n')
+    assert 'Test.good' in te
+
+
+def test_113_unannotated_do_chain_is_a_computation():
+    te = pipeline(_KNOW + 'let ff = λ nn → vv ← read nn in pure vv\n'
+                  'let gg : Nat → {Know} Nat = ff\n')
+    assert 'Test.gg' in te
+
+
+def test_113_pure_function_is_not_an_effectful_one():
+    # spec/05-type-system.md §3.4 and §7.1 no longer allow this: the
+    # representations differ, so write `λ x → pure (pf x)`.
+    check_error(_KNOW + 'let pf : Nat → Nat = λ x → x\n'
+                'let ef : Nat → {Know | r} Nat = pf\n', 'cannot unify')
+
+
+def test_113_handle_is_a_computation():
+    # A handle with nothing left in its row still needs `run`.
+    check_error(_KNOW + f'let r1 : Nat → Nat = λ nn → {_HANDLE_READ}\n',
+                'a computation is not a plain value')
+    te = pipeline(_KNOW + f'let r1 : Nat → Nat = λ nn → run ({_HANDLE_READ})\n')
+    assert 'Test.r1' in te
+
+
+def test_113_handle_keeps_unhandled_effects():
+    src = ('let ff : Nat → {} Nat = λ nn → handle (peek nn) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n}\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+def test_113_handle_discharges_its_own_effect():
+    src = ('let ff : Nat → {Observe} Nat = λ nn → handle (vv ← peek nn in read vv) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n}\n')
+    assert 'Test.ff' in pipeline(_KNOW + src)
+
+
+def test_113_run_needs_an_empty_row():
+    src = ('let ff : Nat → Nat = λ nn → run (handle (vv ← peek nn in read vv) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n})\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
 
 
 # ---------------------------------------------------------------------------

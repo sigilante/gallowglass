@@ -201,7 +201,7 @@ Effect-polymorphic types are only generalized over row variables when the bound 
 ```gallowglass
 -- This is a syntactic value (lambda): row variable r is generalized
 let pure_id : ∀ a. a → {r} a
-  = λ x → x
+  = λ x → pure x
 
 -- This is NOT a syntactic value (application): row variable is NOT generalized
 -- The inferred type is monomorphic in the effect row
@@ -212,17 +212,18 @@ The syntactic value forms are: `λ`, constructor names, literals, variables, and
 
 ### 3.4 Subsumption for Effect Rows
 
-A type with a smaller effect row is a subtype of a type with a larger effect row. This subsumption is checked during function application:
+A computation with a smaller effect row can be used where one with a larger row is expected. Row polymorphism provides this: an open row `{E | r}` unifies with any row that contains `E`.
 
 ```gallowglass
--- A pure function can be used where an effectful one is expected
-let pure_fn : Nat → Nat = λ x → x + 1
+let tick_once : Nat → {Counter | r} Nat = λ x → tick x
 
--- This is valid: {} ⊆ {IO | r}
-let use_it : Nat → {IO | r} Nat = pure_fn
+-- Valid: r is instantiated to {IO}
+let use_it : Nat → {Counter, IO} Nat = tick_once
 ```
 
-See section 7 for the full subsumption rules.
+A plain type is not a computation type. A pure function `Nat → Nat` cannot be used where `Nat → {IO | r} Nat` is expected, because a computation and a plain value have different run-time representations. Write `λ x → pure (pure_fn x)` instead.
+
+See section 7 for the full rules.
 
 ### 3.5 Error Reporting
 
@@ -435,6 +436,20 @@ let run_state : ∀ s a. s → {State s | r} a → {r} (a ⊗ s)
 
 Here the handler produces a function `s → {r} (a ⊗ s)`, which is then applied to `s₀`.
 
+### 5.5 Bootstrap Note: Arm Typing
+
+The rules above make `handle` the delimiter of its operations: an arm body is a computation `{R} β`, and the handle's value is passed on to whatever follows it. The bootstrap's CPS encoding does not yet do this. An op arm's body is a plain value, and when the arm does not resume, that value becomes the answer of the enclosing `run`. Anything between the `handle` and the `run` is skipped. The bootstrap type checker therefore types what the encoding produces:
+
+```
+Γ ⊢ computation : {E₁, …, Eₙ | R} α        (Eᵢ: the effects of the arms' operations)
+Γ, x : α ⊢ e_return : β
+∀ i. Γ, argsᵢ : Aᵢ, kᵢ : (Bᵢ → β) ⊢ eᵢ : β
+————————————————————————————————————————————————————————
+Γ ⊢ handle computation { ... } : {R} β
+```
+
+This is faithful when nothing follows the `handle` before its `run`, as in `run (handle c { … })`. An arm cannot perform the residual effects `R`. When the encoding is fixed, the checker moves to the rules of §5.1–§5.3.
+
 ---
 
 ## 6. Typeclass System
@@ -560,30 +575,34 @@ Gallowglass is not a subtyping language in general. Subtyping appears in exactly
 
 ### 7.1 Effect Row Subsumption
 
-A type with a smaller effect row is a subtype of a type with a larger effect row:
+Between computation types, a smaller effect row is included in a larger one:
 
 ```
 {} ⊆ {E | r}    for all E, r
 {E₁, ..., Eₙ} ⊆ {E₁, ..., Eₙ, Eₙ₊₁, ..., Eₘ | r}    for all r
 ```
 
-This means a pure function can be used wherever an effectful function is expected:
+The checker realises this by row unification: an open row's tail absorbs the extra effects. There is no rule from a plain type `τ` to a computation type `{R} τ`. At run time a computation is a CPS value and a plain value is not, so treating one as the other would be unsound. A value enters a computation through `pure : a → {r} a`, and a computation gives up its value through `run : {} a → a` or through `handle`.
 
 ```gallowglass
 let pure_add : Nat → Nat → Nat
   = λ x y → x + y
 
--- Valid: pure_add's row {} ⊆ {IO | r}
+-- Invalid: Nat is not {IO | r} Nat
 let effectful_context : Nat → Nat → {IO | r} Nat
   = pure_add
+
+-- Valid
+let effectful_context2 : Nat → Nat → {IO | r} Nat
+  = λ x y → pure (pure_add x y)
 ```
 
 The subsumption rule is:
 
 ```
-    Γ ⊢ e : σ₁ → {R₁} τ₁      R₁ ⊆ R₂      τ₁ ≤ τ₂
-    ——————————————————————————————————————————————————
-    Γ ⊢ e : σ₁ → {R₂} τ₂
+    Γ ⊢ e : σ₁ → {R₁} τ      R₁ ⊆ R₂
+    ———————————————————————————————————
+    Γ ⊢ e : σ₁ → {R₂} τ
 ```
 
 ### 7.2 No Structural Subtyping

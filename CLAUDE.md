@@ -121,7 +121,7 @@ ASCII alternatives are normalized to Unicode at the lexer — never appear post-
 ### Effect System
 - `Abort` is NOT in any effect row. It is unhandleable, propagates to the VM's virtualization supervisor. *(Not yet enforced by the bootstrap typechecker — AUDIT.md B5; gate test in `tests/bootstrap/test_typecheck.py::test_b5_abort_in_effect_row_is_rejected`.)*
 - `External` marks VM boundary crossings; functions calling `external mod` operations must carry `External` in their effect row (spec error E0011). *(Not yet enforced — AUDIT.md B5; gate test in `tests/bootstrap/test_typecheck.py::test_b5_missing_external_is_rejected`.)*
-- `{}` empty row means pure, and the type checker enforces it. Absence of annotation also means pure, but that is *not yet enforced*: a function annotated `Nat → Nat` may perform an effect — AUDIT.md D12; gate test `tests/bootstrap/test_typecheck.py::test_d12_unhandled_effect_in_pure_function_is_rejected`.
+- `{}` empty row means pure, and the type checker enforces it. A return type with no row is a plain value, so a function annotated `Nat → Nat` cannot perform an effect: a computation type never unifies with a plain type (issue #113, AUDIT.md D12). A value becomes a computation only through `pure`, and a computation gives its value only through `run` (empty row) or `handle`. In the bootstrap, handler arm bodies and continuations are typed as plain values, as its CPS encoding produces them (spec/05-type-system.md §5.5).
 - Dictionaries are implicit in source, explicit in Glass IR.
 
 ## VM Target

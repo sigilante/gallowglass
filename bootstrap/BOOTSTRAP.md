@@ -97,7 +97,7 @@ syntax (spec/06-surface-syntax.md).
 
 | Feature | Reason |
 |---|---|
-| Effect rows in types | Parsed and unified; closed rows enforced, row-less annotations not enforced as pure (AUDIT.md D12) |
+| Effect rows in types | Parsed and unified; a computation never passes for a plain value (issue #113); `Abort`/`External` not enforced (AUDIT.md B5) |
 | Contracts (`\| pre`, `\| post`) | No solver in bootstrap |
 | Row-polymorphic records | Deferred post-1.0 |
 
@@ -346,7 +346,9 @@ typecheck → codegen → emit, plus Glass IR rendering. Test suites live in
   qualifies all `EVar` references to FQ `Module.name` nats.
 - **Type checker:** Hindley-Milner with let-generalization, SCC-ordered
   checking via Tarjan, mutual recursion handled before generalization.
-  Effect rows are parsed and unified (see AUDIT.md D12 for the gap).
+  Effect rows are parsed and unified; computation and plain types are kept
+  apart (issue #113). Handler arms are typed as plain values
+  (spec/05-type-system.md §5.5).
 - **Codegen:** restricted dialect → PLAN values, including pattern matching
   on Nat / nullary / unary / binary constructors and tuples, mutual
   recursion via shared-pin SCCs, `fix` expressions, effect handler CPS

@@ -543,7 +543,7 @@ so future sessions can pick up where the current one stopped.)
       function's locals or the function itself (`_compile_fix` builds a
       fresh `Env`); unchanged by D10.
 
-- [ ] **D12. An annotation without an effect row is not enforced as
+- [x] **D12. An annotation without an effect row is not enforced as
       pure.** Closed rows are enforced: `Nat → {} Nat` or `Nat → {Other}
       Nat` performing `tick` is rejected with `closed effect row missing:
       Counter`. But `unify` treats a computation type against a plain type
@@ -559,6 +559,13 @@ so future sessions can pick up where the current one stopped.)
       `tests/bootstrap/test_typecheck.py`. Until it lands, "effects are
       always locally visible in type signatures" is a design rule the
       compiler does not enforce.
+      *Fixed 2026-12-30 (issue #113): a computation type never unifies
+      with a plain type; a do-bind unions the rows of both sides; `pure`
+      and `run` are typed; `handle` discharges exactly its arms' effects
+      and keeps the rest (it used to drop them all). The gate test is no
+      longer an xfail; `test_113_*` cover the rest. Value-to-computation
+      subsumption is gone from spec/05 §3.4 and §7.1. Still open: B5
+      (`Abort`, `External`).*
 
 - [x] **D13. Path B tested stale emitter jets, not the GLS emitter.**
       `dev/harness/bplan.py` jetted `Compiler.emit_bind` and

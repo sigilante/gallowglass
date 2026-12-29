@@ -8,10 +8,14 @@ Implements Algorithm W (Hindley-Milner) with:
   - Single-parameter typeclass instance existence checking
   - Effect rows: annotated rows become TComp/TRow types and are unified
     (closed vs open rows, row-variable tails, generalisation of row
-    variables); `handle` arms are type-checked; a closed row (`{}`,
-    `{IO}`) rejects effects missing from it.  An annotation with no row
-    is NOT enforced as pure: `Nat → Nat` may perform an effect (spec
-    E0003; AUDIT.md D12).  Abort/External are not enforced (AUDIT.md B5).
+    variables); a closed row (`{}`, `{IO}`) rejects effects missing from
+    it.  A computation type never unifies with a plain type, so `Nat →
+    Nat` cannot perform an effect; a do-bind unions the rows of its two
+    sides; `pure : a → {r} a` and `run : {} a → a` are builtins; `handle`
+    discharges exactly its arms' effects (issue #113).  Handler arm
+    bodies and continuations are plain values, matching the CPS encoding
+    (spec/05-type-system.md §5.5).  Abort/External are not enforced
+    (AUDIT.md B5).
 
 Public API:
     typecheck(program, scope_env, module, filename) -> TypeEnv
@@ -456,15 +460,16 @@ class TypeChecker:
             self.unify(t1.row, t2.row, loc)
             self.unify(t1.ty, t2.ty, loc)
             return
-        # Permissive: TComp vs plain type — extract the value type only.
-        # This drops the row, which is why a row-less annotation such as
-        # `Nat → Nat` is not enforced as pure (AUDIT.md D12).
-        if isinstance(t1, TComp) and not isinstance(t2, TComp):
-            self.unify(t1.ty, t2, loc)
-            return
-        if isinstance(t2, TComp) and not isinstance(t1, TComp):
-            self.unify(t1, t2.ty, loc)
-            return
+        # A computation never unifies with a plain type, in either
+        # direction.  At run time a computation is a CPS value and a plain
+        # value is not, so the two are not interchangeable: a value enters
+        # a computation through `pure`, and a computation is eliminated by
+        # `run` or `handle` (issue #113).
+        if isinstance(t1, TComp) != isinstance(t2, TComp):
+            raise TypecheckError(
+                f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}': "
+                f"a computation is not a plain value (`pure v` makes a "
+                f"computation; `run` or `handle` takes its value)", loc)
 
         raise TypecheckError(
             f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}'", loc)
@@ -773,6 +778,14 @@ class TypeChecker:
         for fq in ('True', 'False'):
             self.type_env[fq] = Scheme([], TCon('Bool'))
         self.type_constructors['Bool'] = [('True', 0), ('False', 0)]
+
+        # CPS builtins (bootstrap/codegen.py `_register_builtins`):
+        #   pure : ∀ a r. a → {| r} a       a value as a computation
+        #   run  : ∀ a.   {} a → a          a computation with no effects left
+        self.type_env['pure'] = Scheme(
+            ['a', 'r'], TArr(TBound('a'), TComp(TRow({}, TBound('r')), TBound('a'))))
+        self.type_env['run'] = Scheme(
+            ['a'], TArr(TComp(TRow({}, None), TBound('a')), TBound('a')))
 
         # Unit keyword constructor
         self.type_env['Unit'] = Scheme([], TCon('⊤'))
@@ -1172,9 +1185,17 @@ class TypeChecker:
             return base_ty
 
         if isinstance(expr, ExprDo):
+            # x ← rhs in body:  rhs : {ρ} α,  x : α ⊢ body : {ρ} β,  result {ρ} β.
+            # One row for both sides, so sequencing unions their effects.
+            row = self.fresh_row()
+            alpha = self.fresh()
+            beta = self.fresh()
             rhs_ty = self.infer(lenv, expr.rhs)
-            lenv2 = {**lenv, expr.name: Scheme([], rhs_ty)}
-            return self.infer(lenv2, expr.body)
+            self.unify(rhs_ty, TComp(row, alpha), expr.loc)
+            lenv2 = {**lenv, expr.name: Scheme([], alpha)}
+            body_ty = self.infer(lenv2, expr.body)
+            self.unify(body_ty, TComp(row, beta), expr.loc)
+            return TComp(row, beta)
 
         if isinstance(expr, ExprFix):
             # fix (λ self args → body) : T
@@ -1186,57 +1207,65 @@ class TypeChecker:
 
         if isinstance(expr, ExprHandle):
             # handle computation { | return x → e_r | op args k → e_op ... }
-            # Typing (spec/05-type-system.md §5.1):
-            #   computation : {E, R} α
-            #   return arm:  x : α  ⊢  e_r : β
-            #   op arms:  args : A_i,  k : B_i → {R} β  ⊢  e_op : {R} β
-            #   result type: {R} β
+            #
+            #   computation : {E₁ .. Eₙ | R} α     (Eᵢ: the effects of the arms' ops)
+            #   return arm:   x : α  ⊢  e_r : β
+            #   op arms:      args : Aᵢ,  k : Bᵢ → β  ⊢  e_op : β
+            #   result:       {R} β
+            #
+            # Arm bodies and continuations are plain values, not the {R} β
+            # of spec/05-type-system.md §5: that is what the bootstrap's
+            # CPS encoding produces.  A non-resuming arm's value is the
+            # answer of the enclosing `run`, so `handle` typed this way is
+            # faithful only where nothing follows it before `run` (the
+            # runtime gap is tracked separately from #113).
             alpha = self.fresh()                     # computation value type
             beta = self.fresh()                      # handler result type
-            residual_row = self.fresh_row()          # R: residual effect row
+            residual_tail = self.fresh()             # R
+            residual_row = TRow({}, residual_tail)
 
-            # Infer computation; unify its value type with alpha
-            comp_ty = self.infer(lenv, expr.comp)
-            comp_row = self.fresh_row()
-            self.unify(comp_ty, TComp(comp_row, alpha), expr.loc)
-
+            # The arms' operations, and the effects they discharge.
+            handled: dict[str, list] = {}
+            arm_types: list = []
             for arm in expr.arms:
+                if not isinstance(arm, HandlerOp):
+                    arm_types.append(None)
+                    continue
+                op_fq = str(arm.op_name)
+                op_arg_ty = self.fresh()
+                op_ret_val = self.fresh()
+                if op_fq in self.type_env:
+                    op_ty = self._instantiate(self.type_env[op_fq])
+                    op_row = self.fresh_row()
+                    self.unify(op_ty, TArr(op_arg_ty, TComp(op_row, op_ret_val)), arm.loc)
+                    effects, _tail = self._flatten_row(op_row)
+                    for name, args in effects.items():
+                        if name in handled:
+                            for a1, a2 in zip(handled[name], args):
+                                self.unify(a1, a2, arm.loc)
+                        else:
+                            handled[name] = list(args)
+                arm_types.append((op_arg_ty, op_ret_val))
+
+            comp_ty = self.infer(lenv, expr.comp)
+            self.unify(comp_ty, TComp(TRow(handled, residual_tail), alpha), expr.loc)
+
+            for arm, types in zip(expr.arms, arm_types):
                 if isinstance(arm, HandlerReturn):
-                    # | return x → body: x : alpha, body : beta
                     pat_ty, pat_b = self.infer_pat(arm.pattern, lenv)
                     self.unify(pat_ty, alpha, arm.loc)
                     body_ty = self.infer({**lenv, **pat_b}, arm.body)
                     self.unify(body_ty, beta, arm.loc)
-
                 elif isinstance(arm, HandlerOp):
-                    # Look up the operation to get its argument and return types
-                    op_fq = str(arm.op_name)
-                    if op_fq in self.type_env:
-                        op_ty = self._instantiate(self.type_env[op_fq])
-                        # op_ty: A → {E | r} B  →  arg_ty=A, op_ret_val=B
-                        op_arg_ty = self.fresh()
-                        op_ret = self.fresh()
-                        self.unify(op_ty, TArr(op_arg_ty, op_ret), arm.loc)
-                        op_ret_val = self.fresh()
-                        self.unify(op_ret, TComp(self.fresh_row(), op_ret_val), arm.loc)
-                    else:
-                        op_arg_ty = self.fresh()
-                        op_ret_val = self.fresh()
-
-                    # Bind arg patterns — for simplicity, bind each to op_arg_ty
+                    op_arg_ty, op_ret_val = types
                     lenv2 = dict(lenv)
                     for arg_pat in arm.arg_pats:
                         pt, pb = self.infer_pat(arg_pat, lenv2)
                         self.unify(pt, op_arg_ty, arm.loc)
                         lenv2.update(pb)
-
-                    # Continuation k : op_ret_val → {R} β
-                    k_ty = TArr(op_ret_val, TComp(residual_row, beta))
-                    lenv2[arm.resume] = Scheme([], k_ty)
-
-                    # Body : {R} β
+                    lenv2[arm.resume] = Scheme([], TArr(op_ret_val, beta))
                     body_ty = self.infer(lenv2, arm.body)
-                    self.unify(body_ty, TComp(residual_row, beta), arm.loc)
+                    self.unify(body_ty, beta, arm.loc)
 
             return TComp(residual_row, beta)
 
