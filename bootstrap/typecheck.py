@@ -14,7 +14,8 @@ Implements Algorithm W (Hindley-Milner) with:
     sides; `pure : a → {r} a` and `run : {} a → a` are builtins; `handle`
     discharges exactly its arms' effects (issue #113).  Handler arm
     bodies and continuations are plain values, matching the CPS encoding
-    (spec/05-type-system.md §5.5).  Abort/External are not enforced
+    (spec/05-type-system.md §5.5; the encoding bug is issue #124).
+    Abort/External are not enforced
     (AUDIT.md B5).
 
 Public API:
@@ -1218,7 +1219,7 @@ class TypeChecker:
             # CPS encoding produces.  A non-resuming arm's value is the
             # answer of the enclosing `run`, so `handle` typed this way is
             # faithful only where nothing follows it before `run` (the
-            # runtime gap is tracked separately from #113).
+            # runtime gap is issue #124).
             alpha = self.fresh()                     # computation value type
             beta = self.fresh()                      # handler result type
             residual_tail = self.fresh()             # R

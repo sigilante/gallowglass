@@ -438,7 +438,7 @@ Here the handler produces a function `s → {r} (a ⊗ s)`, which is then applie
 
 ### 5.5 Bootstrap Note: Arm Typing
 
-The rules above make `handle` the delimiter of its operations: an arm body is a computation `{R} β`, and the handle's value is passed on to whatever follows it. The bootstrap's CPS encoding does not yet do this. An op arm's body is a plain value, and when the arm does not resume, that value becomes the answer of the enclosing `run`. Anything between the `handle` and the `run` is skipped. The bootstrap type checker therefore types what the encoding produces:
+The rules above make `handle` the delimiter of its operations: an arm body is a computation `{R} β`, and the handle's value is passed on to whatever follows it. The bootstrap's CPS encoding does not yet do this (issue #124). An op arm's body is a plain value, and when the arm does not resume, that value becomes the answer of the enclosing `run`. Anything between the `handle` and the `run` is skipped. The bootstrap type checker therefore types what the encoding produces:
 
 ```
 Γ ⊢ computation : {E₁, …, Eₙ | R} α        (Eᵢ: the effects of the arms' operations)
