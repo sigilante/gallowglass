@@ -3,9 +3,13 @@
 With ``GALLOWGLASS_BACKEND=v1``, ``dev.harness.eval`` makes the v1 codegen
 target the default (``bootstrap/target_v1.py``), so codegen spells PLAN v1
 (Ben's ``plan.md``) and this module reads its output into ``marduk.v1``
-values and evaluates them, so the existing test suite runs against v1:
+values and evaluates them, so the tests that evaluate through
+``dev.harness.eval`` run against v1:
 
     PYTHONPATH=~/Code/marduk/packages/marduk GALLOWGLASS_BACKEND=v1 pytest tests/
+
+Modules marked ``reaver_only``, and ``tests/reaver/``, still compile and run
+Reaver under that command (``tests/conftest.py``).
 
 Results are translated back into the legacy ``P``/``L``/``A``/``N`` values
 the tests expect, fully evaluated.

@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from bootstrap.mcp_server import (
-    get_prelude, load_prelude, _PRELUDE,
+    get_prelude, load_prelude,
     tool_compile_snippet, tool_infer_type,
     tool_explain_effect_row, tool_render_fragment,
 )

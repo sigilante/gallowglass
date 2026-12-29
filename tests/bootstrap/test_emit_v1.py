@@ -163,6 +163,18 @@ class TestPinIds(unittest.TestCase):
         for fq in ('Core.Nat.add', 'Core.List.map'):
             self.assertEqual(pre.pin_ids[fq], whole[fq].hex(), fq)
 
+    def test_mcp_reports_link_errors(self):
+        # Under v1 a snippet's PinIds link it; RPLAN I/O has no v1 form,
+        # and the server reports that as the user's error.
+        from bootstrap import mcp_server
+        src = ('external mod Reaver.RPLAN {\n  output : Nat → Nat\n}\n'
+               'let say : Nat → Nat = λ x → Reaver.RPLAN.output x')
+        with target.using(V1):
+            r = mcp_server.tool_compile_snippet({'source': src, 'module': 'Test'})
+        self.assertIn('error', r, r)
+        self.assertEqual(r['error']['stage'], 'link')
+        self.assertIn('Reaver.RPLAN.output', r['error']['message'])
+
     def test_compute_pin_id_is_the_seed_hash(self):
         from bootstrap import pin
         with target.using(V1):

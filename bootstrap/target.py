@@ -6,9 +6,10 @@ one codegen can emit either PLAN dialect:
 
 * :class:`ReaverTarget`: Reaver's PLAN (``vendor/reaver/src/hs/Plan.hs``).
   This is the default and reproduces codegen's historical output exactly.
-* :class:`bootstrap.target_v1.V1Target`: PLAN v1 (``plan.md``).
-  ``bootstrap/emit_v1.py`` lowers Reaver output to v1 after codegen; the
-  two must agree seed for seed (``tests/bootstrap/test_target_v1.py``).
+* :class:`bootstrap.target_v1.V1Target`: PLAN v1 (``plan.md``), read by
+  ``bootstrap.emit_v1``.  It must agree seed for seed with lowering the
+  Reaver output after codegen (``tests/bootstrap/v1_oracle.py``, checked
+  by ``tests/bootstrap/test_target_v1.py``).
 
 In body syntax, both dialects quote a constant as ``(0 x)``, ``A(0, x)``,
 and a one-argument call is ``(0 f x)``, ``A(A(0, f), x)``. They differ in:

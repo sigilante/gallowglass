@@ -7,6 +7,10 @@ emitting PLAN for now, don't sweat Sire yet").  Reference runtimes:
 
 ## The probe (`dev/harness/v1.py`)
 
+*(2026-12-23 state. Superseded by stage C of "Codegen emits v1 directly"
+below: codegen now spells v1 and the backend reads it, with no
+translation.)*
+
 A third harness backend.  It translates the bootstrap's Reaver-era PLAN
 values into v1 and evaluates them on `marduk.v1`, so existing tests run
 against v1 with no codegen change:
@@ -279,6 +283,64 @@ goes. Stages:
     `Compiler.compile` result identical to `port/plan-v1` (Smith's
     recorder, tutorials on, Lesson06 deselected). Legacy backend: the
     changed test files pass (161).
+  - Dwarf review of the v1 pin store (2026-12-29), fixed: a file is
+    checked against its name when read (a swapped or edited seed was
+    returned silently); a damaged file is rewritten by saving again, and
+    writes `fsync` before `os.replace`; subpins are written in postorder;
+    `resolve` uses an explicit stack (cold resolves of chains past ~20,000
+    pins hit the recursion limit); a store keeps the format of the target
+    current when it was made; `save_all` gives the manifest's (linked)
+    ids, where `save` hashes the value as given; `build_manifest` links in
+    the dict's own order, so aliases are named as in the silo. Tests:
+    `tests/sanity/test_pin_store_v1.py`; each fix reverted fails one.
+  - Open (Dwarf):
+    - Under v1, hashing links, and linking runs top-level computations: a
+      divergent one never returns and grows memory (`pin_ids`,
+      `compute_pin_id`, `save`). The MCP server and Jupyter kernel run
+      under v1 only in the test harness today; a step or time budget is
+      needed before they do in earnest.
+    - `link` sets marduk.v1's process-wide memoize flag and restores it;
+      concurrent `link` calls can leave it on.
+    - Saving each pin of a chain separately is quadratic (re-hashing);
+      saving the whole linked program is not.
+  - Smith review of stage C (2026-12-29, "qualified"), fixed:
+    - The shadow job deselects the 12 tests #115 fixes, so a new v1
+      failure turns it red (it was red already, so a 13th was invisible);
+      still `continue-on-error`. The `#` comment must stay outside the
+      folded `run:` scalar, where the shell would end the command at it.
+    - `test_manifest_all_pins_resolve` resolves every manifest id from a
+      store holding the build (it checked only that ids were hex).
+    - `test_m20_syntax` and `compiler/test_driver` evaluated v1 output on
+      the Reaver evaluator; they use `bevaluate` now.
+    - The MCP prelude cache is per target.
+    - Stale comments in `ci.yml` and `bootstrap/target.py`.
+  - Open (Smith):
+    - `reaver_only` keeps 335 tests off v1; with `evaluate`/`apply`
+      routed through the backend, 328 of them pass on v1. Port them and
+      narrow the marker to the few that need the Reaver form.
+    - The `Core.List` jet-parity tests compare unjetted with unjetted on
+      v1 (`dev/harness/v1.py` skips `Core.List.*` jets).
+    - `test_tutorials.py` evaluates but is not in the shadow list.
+    - No golden v1 hash or cross-process check in CI (two processes with
+      different `PYTHONHASHSEED` agreed, locally).
+  - Angel review of stage C (2026-12-29, "unsanctified" for b03903f),
+    fixed in docs and code:
+    - `emit_v1`: Reaver input is refused only in part (a gateway pin, or a
+      let table below the top, which now raises `Untranslatable` naming
+      the binding instead of a bare `ValueError`); other Reaver output can
+      be read wrongly. `link` runs the program; without jets it can raise
+      `PlanTooDeep` (not "time, not results").
+    - `bootstrap/pin.py`: the hash per target, non-pin values (naturals,
+      constructor values, partial applications) hashed as their pin, and
+      that v1 PinIds run the program. The MCP server reports v1 link
+      errors (`Untranslatable`, `PlanCrash`, `PlanDiverge`, `PlanTooDeep`)
+      as stage `link`. A divergent snippet still hangs it (open, above).
+    - `tests/reaver/` compiles for Reaver under every backend (it emits
+      Plan Assembler); `tests/conftest.py` says what runs on v1 and where.
+    - Stale wording in `dev/harness/v1.py`, `v1_oracle.py`, `emit_v1.py`
+      (`Lowerer`), `mcp_server.py` ("blake3 hex"), this file, and
+      `CLAUDE.md` (PinId hash and pin normalisation scoped by target; the
+      v1 test command).
 - **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
   and op builders), checked by the GLS emitter against the Python one.
 
@@ -286,7 +348,8 @@ goes. Stages:
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
   `tests/bootstrap`, `tests/prelude/test_core_nat.py`, ...) do not go
-  through the backend switch and were not run on v1.
+  through the backend switch and were not run on v1. *(Stage C: they are
+  `reaver_only` and compile for Reaver under every backend; see below.)*
 - RPLAN (I/O) has no v1 translation; `Trace` returns its second argument.
 - `Equal` is not mapped (`nat_eq` returns Bool, `Equal` normalises any value).
 
@@ -301,3 +364,4 @@ goes. Stages:
 - 2026-12-25: stage B review fixes (const, subst, link_with, oracle cases).
 - 2026-12-25: stage C part 1 (Reader in emit_v1, Lowerer to tests, v1 default target in the harness).
 - 2026-12-29: stage C part 2 (v1 PinIds and pin store, backend-neutral prelude tests, reaver_only marker).
+- 2026-12-29: stage C review fixes (Dwarf, Smith, Angel): checked pin store, save_all, shadow job deselects the #115 tests, docs; default 1469 passed, v1 1457 passed + the 12 known.

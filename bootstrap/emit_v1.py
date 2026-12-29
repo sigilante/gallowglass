@@ -31,8 +31,14 @@ Output, in two forms:
   reading. The seeds are what count.
 
 Ops with no v1 meaning (``bootstrap.v1_ops``): ``Trace`` returns its second
-argument (v1 has no I/O); an RPLAN op raises :class:`Untranslatable` when
-read.
+argument (v1 has no I/O); an RPLAN op, or a BPLAN op that ``OPS`` lacks or
+has at another arity, raises :class:`Untranslatable` when read.
+
+Only v1 codegen output is read correctly.  Reaver output is refused when it
+holds a BPLAN gateway pin (any program that calls an op) or a let table
+below the top of a body; other Reaver output is read as if it were v1, and
+can give wrong values silently (a one-byte text global, ``(1 97)``, reads
+as a memo of 97).
 
 The Reaver->v1 lowering that this module once did is kept as a test oracle,
 ``tests/bootstrap/v1_oracle.py``.
@@ -130,7 +136,8 @@ class Reader:
             if is_nat(h) and h == 1:
                 if len(items) == 1:
                     return data(1, self.expr(items[0], n))
-                raise ValueError("a let table below the top of a law body")
+                raise Untranslatable("a let table below the top of a law body "
+                                     "(Reaver output? compile under target_v1.V1)")
         return data(0, self.value(e))
 
 
@@ -150,7 +157,7 @@ def _top_law(v):
 def link_policy(compiled: dict[str, Any], names: dict[int, int],
                 pinned: set[int], keep: list) -> None:
     """Add the linking policy for ``compiled``'s top-level values to
-    ``names`` and ``pinned`` (as :class:`Lowerer` takes them): every
+    ``names`` and ``pinned`` (as :class:`Reader` takes them): every
     top-level law is pinned and named by FQ name, the first name in
     ``compiled`` order of a law bound to several.  Laws already named or
     pinned are left alone.  The objects are appended to ``keep``, so their
@@ -172,12 +179,18 @@ def link(compiled: dict[str, Any], *, by_need: bool = True) -> dict[str, Any]:
     top-level computation runs here, at compile time, and one that
     diverges does not return.
 
+    This runs the program: a divergent top-level value never returns (and
+    grows memory), and one that recurses too deep raises
+    ``marduk.v1.core.PlanTooDeep``.
+
     Normalisation runs on marduk.v1 with memoisation set to ``by_need``
-    for the call and restored after.  It uses whatever jets are registered
+    for the call and restored after (the flag is process-wide: do not
+    link from two threads at once).  It uses whatever jets are registered
     (``marduk.v1.jets``); without them arithmetic runs as written (unary
-    for Peano code), which changes time, not results.  Errors name the
-    binding; Reaver output (a BPLAN gateway pin) raises
-    :class:`Untranslatable`."""
+    for Peano code), which costs time and recursion depth, so a program
+    that links with jets can raise ``PlanTooDeep`` without them.  Errors
+    name the binding.  Reaver output is refused only in part (module
+    docstring)."""
     return link_with(compiled, Reader, by_need=by_need)
 
 
@@ -242,8 +255,9 @@ def _pins_in_order(roots: Iterable[Any]) -> list[Node]:
 @dataclass
 class Silo:
     """``manifest``: the pin hash of each top-level value that is a pin
-    (others, naturals such as nullary constructors, are not pins and have
-    no hash; they are in ``values``).  ``seeds``: the seed of every pin
+    (others, such as naturals, constructor values and partial
+    applications, are not pins and have no entry; they are in
+    ``values``).  ``seeds``: the seed of every pin
     reachable from them, by hash (``seed.md``: a pin's identity is the
     SHA-256 of its seed)."""
     manifest: dict[str, bytes]

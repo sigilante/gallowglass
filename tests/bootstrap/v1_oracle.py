@@ -4,8 +4,10 @@ Codegen once emitted only Reaver-era PLAN (three opcodes, BPLAN named ops
 called through the ``<66>`` gateway, law bodies read by Reaver's rules),
 and ``bootstrap/emit_v1.py`` lowered that to PLAN v1 after the fact.
 Codegen now spells v1 directly (``bootstrap/target_v1.py``); this
-lowering is kept here so that the two independent routes can be compared
-seed for seed (``tests/bootstrap/test_target_v1.py``).
+lowering is kept here so that the two routes can be compared seed for seed
+(``tests/bootstrap/test_target_v1.py``).  They are independent in how they
+spell law bodies; they share the op table (``bootstrap.v1_ops.OPS``), the
+linking policy and ``emit_v1.link_with``, which the oracle does not check.
 
 Values:
 * a natural is itself;

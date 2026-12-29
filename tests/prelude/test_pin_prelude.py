@@ -176,6 +176,14 @@ class TestPinCycleIntegration(unittest.TestCase):
         for fq, pin_id in all_pins.items():
             self.assertEqual(len(pin_id), 64, f"bad PinId length for {fq}")
             int(pin_id, 16)  # should not raise
+        # ...and names a seed in a store holding the whole build.
+        self.assertGreater(len(all_pins), 100)
+        with tempfile.TemporaryDirectory() as d:
+            saved = PinStore(d).save_all(pinned)
+            fresh = PinStore(d)
+            for fq, pin_id in all_pins.items():
+                self.assertEqual(saved[fq], pin_id, fq)
+                fresh.resolve(pin_id)
 
     def test_pinned_and_plain_equivalent(self):
         """Pin-wrapped and plain builds produce equivalent content."""

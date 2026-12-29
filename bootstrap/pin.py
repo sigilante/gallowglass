@@ -1,25 +1,34 @@
 """
 Pin manifest and PinId computation.
 
-PinIds are content-addressed hashes (BLAKE3-256) of a PLAN value's seed
-serialization. This module provides:
+PinIds are content-addressed hashes of a PLAN value's seed serialization.
+Which hash depends on the codegen target (``bootstrap.target``):
 
-- compute_pin_id(plan_value) -> str: hash a PLAN value via save_seed + BLAKE3
-- pin_ids(compiled, context) -> dict: the PinId of each value in a compiled dict
+* **Reaver (the default):** BLAKE3-256 of the Reaver-era seed
+  (``dev.harness.seed.save_seed``).  Requires the `blake3` pip package
+  for spec-compliant hashing; falls back to SHA-256 with a warning if it
+  is unavailable (not spec-compliant).
+* **PLAN v1** (``bootstrap.target_v1.V1``): the canonical v1 pin hash,
+  SHA-256 of the pin's seed per ``seed.md``.  A value that is not a pin (a
+  natural, a constructor value, a partial application) gets the hash of
+  its pin, so ``42`` and ``<42>`` share an id.  Hashing a v1 value
+  normalises it, so it runs the program: a divergent top-level value
+  never returns, and a deep one can raise ``marduk.v1.core.PlanTooDeep``;
+  an RPLAN op raises ``bootstrap.v1_ops.Untranslatable``.
+
+Both are 64 hex digits; a manifest does not record which.
+
+This module provides:
+
+- compute_pin_id(plan_value) -> str: the PinId of one value.  Under v1,
+  of the value as compiled (laws keep codegen's short names).
+- pin_ids(compiled, context) -> dict: the PinId of each value in a
+  compiled dict.  Under v1, after :func:`bootstrap.emit_v1.link` (laws
+  pinned and named by FQ name), so they agree with
+  ``emit_v1.build_silo``'s manifest.
 - build_manifest(compiled, module) -> dict: map FQ names to PinId hex strings
-
-Under the PLAN v1 codegen target (``bootstrap.target_v1.V1``), a PinId is
-the canonical v1 pin hash instead: the SHA-256 of the pin's seed per
-``seed.md``, hex.  :func:`pin_ids` takes it after
-:func:`bootstrap.emit_v1.link` (laws pinned and named by FQ name), so it
-agrees with ``emit_v1.build_silo``'s manifest; a value that is not a pin
-(a natural) gets the hash of its pin.  :func:`compute_pin_id` hashes the
-one value it is given, as compiled (laws keep codegen's short names).
 - save_manifest(manifest, path): write manifest JSON
 - load_manifest(path) -> dict: read manifest JSON
-
-Requires the `blake3` pip package for spec-compliant hashing. Falls back to
-SHA-256 with a warning if blake3 is unavailable (not spec-compliant).
 """
 
 from __future__ import annotations
@@ -65,11 +74,9 @@ def _v1_pin(v):
 
 
 def compute_pin_id(plan_value) -> str:
-    """Compute the PinId (BLAKE3-256 hex digest) of a PLAN value.
-
-    Serializes the value to seed format, then hashes the seed bytes.
-    Under the v1 target: the v1 pin hash of the value read as compiled
-    (module docstring).
+    """Compute the PinId of a PLAN value: under Reaver, the BLAKE3-256 hex
+    digest of its seed; under the v1 target, the v1 pin hash of the value
+    read as compiled, which evaluates it (module docstring).
     """
     if _v1_active():
         from bootstrap.emit_v1 import read
@@ -86,7 +93,8 @@ def pin_ids(compiled: dict[str, Any], context: dict[str, Any] | None = None) -> 
     (the prelude, for a snippet); under the v1 target they are linked
     with it, so the laws they bind are named by FQ name, but get no
     PinIds here.  Under the Reaver target this is :func:`compute_pin_id`
-    of each value."""
+    of each value.  Under v1 this links, so it runs the program
+    (module docstring): it may not return, or raise."""
     if not _v1_active():
         return {fq: compute_pin_id(v) for fq, v in compiled.items()}
     from bootstrap.emit_v1 import link
@@ -109,9 +117,11 @@ def build_manifest(compiled: dict[str, Any], module: str) -> dict:
     """
     prefix = module + '.'
     if _v1_active():
-        mine = {fq: v for fq, v in compiled.items() if fq.startswith(prefix)}
-        rest = {fq: v for fq, v in compiled.items() if not fq.startswith(prefix)}
-        return {'module': module, 'pins': dict(sorted(pin_ids(mine, rest).items()))}
+        # Linked whole, in compiled's order, so a law bound to several
+        # names is named as in the whole program's silo.
+        ids = pin_ids(compiled)
+        return {'module': module,
+                'pins': {fq: ids[fq] for fq in sorted(ids) if fq.startswith(prefix)}}
     pins = {}
     for fq_name, plan_value in sorted(compiled.items()):
         if fq_name.startswith(prefix):
