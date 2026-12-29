@@ -107,6 +107,9 @@ FIXTURES = _g3_sources() + [
     'let result = handle inner {\n  | return rr → rr\n  | ping pp kk → kk 2\n}',
     'let cc = pure 5\nlet main = run cc',
     'external mod Core.PLAN { inc : Nat → Nat }\nlet go = λ n → Core.PLAN.inc n\nlet main = go 1',
+    # a match whose only arm binds the scrutinee (cg_compile_fallback_match)
+    'external mod Core.PLAN { inc : Nat → Nat }\n'
+    'let go = λ n → match (Core.PLAN.inc n) { | y → y }\nlet main = go 1',
     'external mod Reaver.RPLAN { output : Nat → Nat }\nlet go = λ n → Reaver.RPLAN.output n',
 ] + [_EFF + h for h in _HANDLERS.values()] + list(_KNOWN)
 

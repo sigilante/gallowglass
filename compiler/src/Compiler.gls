@@ -10339,6 +10339,24 @@ let planval_app_fun : PlanVal → PlanVal
 let planval_app_arg : PlanVal → PlanVal
   = λ v → match v { | PApp _ x → x | _ → v }
 
+-- planval_spine_head: the head of an application spine (v itself if v is
+-- not a PApp).
+let planval_spine_head : PlanVal → PlanVal
+  = λ v → if planval_is_app v then planval_spine_head (planval_app_fun v) else v
+
+-- planval_is_body_head: 1 if v's spine is headed by PNat 0 or PNat 1, the
+-- opcodes of the body forms.  emit_bval_dispatch reaches its generic
+-- application case with such a spine only for a body form of another
+-- dialect (dialect 1: a flat call, a let table or a shared argument),
+-- which has no Plan Assembler form.  Mirrors bootstrap/emit_pla.py.
+let planval_is_body_head : PlanVal → Nat
+  = λ v →
+      if planval_is_nat (planval_spine_head v) then
+        if nat_eq (planval_get_nat (planval_spine_head v)) 0 then 1
+        else if nat_eq (planval_get_nat (planval_spine_head v)) 1 then 1
+        else 0
+      else 0
+
 -- ---------------------------------------------------------------------------
 -- emit_bval_dispatch: body-context emitter dispatch.
 --
@@ -10376,7 +10394,9 @@ let planval_app_arg : PlanVal → PlanVal
 -- slot ref and mis-rendering the constant.  Mirrors
 -- bootstrap/emit_pla.py::_emit_body lines 181-185.
 --
--- Opcode > 0 is a non-body App that arrived via codegen (e.g., partial
+-- Opcode 1 here is `(1 x)`, a dialect-1 shared argument: no Plan Assembler
+-- form, so emit the '!' sentinel (see emit_bval_dispatch's PMutual arm).
+-- Opcode > 1 is a non-body App that arrived via codegen (e.g., partial
 -- application of an opcode); emit literally as `(f x)`.
 let emit_bval_papp_nat
       : (PlanVal → Bytes)
@@ -10389,6 +10409,8 @@ let emit_bval_papp_nat
           nat_to_decimal (planval_get_nat x)
         else
           ep x
+      else if nat_eq opcode 1 then
+        bytes_singleton 0x21
       else
         emit_asm_app (ebv f depth) (ebv x depth)
 
@@ -10429,6 +10451,9 @@ let emit_bval_dispatch
                 emit_bval_papp_app ebv
                   (planval_get_nat (planval_app_fun f))
                   (planval_app_arg f) f x depth
+              else if planval_is_body_head f then
+                -- A dialect-1 flat call or let table: '!' (see PMutual).
+                bytes_singleton 0x21
               else
                 emit_asm_app (ebv f depth) (ebv x depth)
             else
