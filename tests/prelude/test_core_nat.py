@@ -22,8 +22,16 @@ SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..',
 # ---------------------------------------------------------------------------
 
 from dev.harness.plan import A, N
-from dev.harness.eval import bevaluate as raw_evaluate
+from dev.harness import eval as _eval
+from dev.harness.eval import evaluate_without_jets
 import pytest
+
+
+def raw_evaluate(expr):
+    """``expr`` evaluated with no jets, so these tests check the compiled
+    ``Core.Nat`` laws.  The backend's jets persist across test modules, and
+    on Marduk they match these laws by name, arity and body."""
+    return evaluate_without_jets(expr)
 
 
 def _compile_nat():
@@ -44,6 +52,26 @@ def _get_nat():
     if _NAT_COMPILED is None:
         _NAT_COMPILED = _compile_nat()
     return _NAT_COMPILED
+
+
+@pytest.mark.skipif(_eval.backend_name != 'marduk',
+                    reason='the Marduk prelude jets are the ones keyed by body')
+def test_raw_evaluate_ignores_registered_jets():
+    """A wrong ``Core.Nat.add`` jet, registered for these very laws, must
+    not answer through ``raw_evaluate``."""
+    from dev.harness import marduk as mk
+    c = _get_nat()
+    real = mk._PRELUDE_JETS_MARDUK['Core.Nat.add']
+    arity, fn = real
+    mk._PRELUDE_JETS_MARDUK['Core.Nat.add'] = (
+        arity, lambda *a: mk._MNat(mk._force_nat_m(fn(*a)) + 1000))
+    try:
+        mk.register_prelude_jets(c)
+        assert _eval.bevaluate(A(A(c['Core.Nat.add'], N(2)), N(3))) == 1005
+        assert raw_evaluate(A(A(c['Core.Nat.add'], N(2)), N(3))) == 5
+    finally:
+        mk._PRELUDE_JETS_MARDUK['Core.Nat.add'] = real
+        mk.register_prelude_jets(c)
 
 
 class TestCoreNatHarness(unittest.TestCase):
