@@ -357,6 +357,60 @@ let main : Nat → Nat
 _CURATED_MODULE = 'Test'
 
 
+class TestSelfhostBytesJets(unittest.TestCase):
+    """The harness jets for ``Compiler.bytes_*`` agree with the GLS code
+    when their ``MkPair len content`` arguments are not yet evaluated.
+
+    On the Marduk backend the legacy jets read such an argument as length
+    0 and content 0, so ``Reaver.`` ++ ``BPLAN`` gave ``BPLAN`` and the
+    self-host registered ``external mod Reaver.BPLAN`` items as
+    ``BPLAN.*``.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bc = compile_module_bplan()
+
+    @staticmethod
+    def _nat(v):
+        from dev.harness.plan import nat
+        return int(nat(eval_bplan(v)))
+
+    @staticmethod
+    def _name(s):
+        return int.from_bytes(s.encode(), 'little')
+
+    def _pair(self, a, b):
+        return A(A(self.bc['Compiler.MkPair'], a), b)
+
+    def _fields(self, v):
+        v = eval_bplan(v)
+        return self._nat(v.head.tail), self._nat(v.tail)
+
+    def test_concat_of_unevaluated_pairs(self):
+        bc = self.bc
+        left = A(bc['Compiler.name_append_dot'], self._pair(6, self._name('Reaver')))
+        right = A(A(bc['Compiler.bytes_concat'], self._pair(2, self._name('BP'))),
+                  self._pair(3, self._name('LAN')))
+        got = self._fields(A(A(bc['Compiler.bytes_concat'], left), right))
+        self.assertEqual(got, (12, self._name('Reaver.BPLAN')))
+
+    def test_length_and_content_of_unevaluated_pair(self):
+        bc = self.bc
+        lazy = A(bc['Compiler.name_append_dot'], self._pair(6, self._name('Reaver')))
+        self.assertEqual(self._nat(A(bc['Compiler.bytes_length'], lazy)), 7)
+        self.assertEqual(self._nat(A(bc['Compiler.bytes_content'], lazy)),
+                         self._name('Reaver.'))
+
+    def test_qualified_module_name(self):
+        bc = self.bc
+        src = b'Reaver.BPLAN {'
+        text = A(A(0, len(src)), int.from_bytes(src, 'little'))
+        toks = A(A(A(A(bc['Compiler.lex'], text), 0), 1), 1)
+        name = eval_bplan(A(bc['Compiler.parse_qual_name'], toks)).head.tail
+        self.assertEqual(self._nat(name), self._name('Reaver.BPLAN'))
+
+
 class TestSelfhostEmitProgram(unittest.TestCase):
     """
     M8.8 Path B: Python bootstrap output → GLS emit_program → Plan Assembler.
