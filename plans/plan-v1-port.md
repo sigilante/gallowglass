@@ -391,7 +391,52 @@ goes. Stages:
     `Compiler.gls` under the harness takes over 50 min, and there is no
     v1 runtime to run it on (Neoreaver does not exist yet, per Neal,
     2026-12-29); Reaver runs only the Reaver dialect. Until then,
-    marduk.v1 under the harness is the only v1 evaluator. The 12 #115 failures remain
+    marduk.v1 under the harness is the only v1 evaluator.
+  - Reviews of stage D (2026-12-29: Elf, Dwarf, Angel, Smith). Fixed:
+    - The marker is `PPrim` (it sat beside the unrelated `POpTag`); its
+      first field is the op space (66 BPLAN, 82 RPLAN). The emitters print
+      `'!'` for it, as for `PMutual`; `compile_program_in` says emit takes
+      dialect 0 only. The comment no longer says Python reads it.
+    - One Elim builder, `cg_elim dia app_fn z m scr arity`
+      (`cg_elim_reaver`, `cg_elim_v1`); `cg_build_op2` passes id. Dead
+      code removed: `cenv_empty`, `cg_build_reflect_app`.
+    - `cps_null_dispatch`'s body is the quote `(0 0)`, as Python's, not
+      `<0>` (a Pin opcode pin Reaver cannot dispatch); `pure`/`run` now
+      agree. This changes dialect 0 output for programs using `run`.
+    - `pv_fun` comment: any unary constructor, PNat included, hits #120.
+    - Gate: one test over both dialects; binding names compared in order;
+      the op space checked in decode; negative control in each dialect,
+      through a decoded `PPrim`; G3 collection asserts one source per test;
+      new fixtures (two-op and partial handlers, `pure`/`run`, Core.PLAN
+      and RPLAN externals) and three strict xfails per dialect (tuples, a
+      handler arm using an outer parameter, typeclass instances). 116
+      passed, 6 xfailed on Marduk (2 min) and v1 (1 min). Mutants killed:
+      no flattening, no sharing, nested lets, raw globals, Reaver subst,
+      Elim z/m swap, op arity, op space 0, `pure` in dialect 0, forwarding
+      in dialect 0.
+    - The shadow job runs the gate under `GALLOWGLASS_BACKEND=v1`; docs:
+      `CLAUDE.md`, `compiler/COMPILER.md`, `tests/TESTS.md`, AUDIT D11(b),
+      `tests/conftest.py`, `ci.yml`, `dev/harness/marduk.py`.
+  - Declined (Elf), for now: a `Dialect` type instead of the Nat 0/1;
+    `subst_v1` over a spine list instead of its mode argument; renaming
+    `cenv_make`, `cg_make_gateway_prim`, the test module. Each is churn
+    without a case that fails today; revisit if a third dialect appears.
+  - Open after review:
+    - The self-host differs from Python, in both dialects and before
+      stage D, on: handler arms using outer parameters (compiled as 0;
+      a silent miscompile); typeclass instance methods (law names,
+      dictionary pinning); law-name hints for resume arms containing a
+      match or if; mutual-SCC members with a nested let; self-calls from a
+      `do`-continuation (Angel). Only the first two are fixtures.
+    - An extern used as an instance method gives a bare op where Python
+      has `P(op)`; same value after `Reader`, but a fixture would fail.
+    - The gate has not run in CI: `ci.yml` triggers on PRs to master, and
+      the stack's PRs (#116, #117) have no checks. It adds about 2 min to
+      the harness job on Marduk.
+    - `compiler/dist/MANIFEST.json` names Phase H as its verification;
+      Phase H has not run on this seed (it will on the PR to master). The
+      seed equals Python's emit of the source (reproduced three times
+      with different `PYTHONHASHSEED`s, Smith). The 12 #115 failures remain
     under `GALLOWGLASS_BACKEND=v1`.
 
 ## Not yet covered
@@ -419,3 +464,4 @@ goes. Stages:
 - 2026-12-29: stage D kill tests. On 9 G3-style fixtures, the trees from GLS compile_program, run under the Python harness, equal the trees from Python compile_program on both the marduk and v1 backends (~0.1–0.2 s each; the negative control is unequal). The same check on all of Compiler.gls did not finish in 50 min under the harness, so whole-compiler checks stay on Reaver for now. Ruled out a CEnv dialect flag: 23 of the 39 GLS functions that build bodies have no CEnv in scope.
 - 2026-12-29: stage D on `port/v1-selfhost`: the self-host spells v1 bodies; tree gate 105 passed, 2 xfailed, on Marduk and v1. Default suite 1575 passed (before the dist refresh, only the 2 seed checks failed); v1 suite the 12 #115 failures plus those 2.
 - 2026-12-29: PR #119 (Marduk bytes jets, from master) and issue #120 (bootstrap unmatched-unary miscompile) opened. No v1 runtime yet (Neoreaver), so whole-compiler v1 checks wait for it or a faster harness.
+- 2026-12-29: stage D reviews (Elf, Dwarf, Angel, Smith) applied; see the stage D notes. The CEnv flag ruled out in the kill tests was the flag alone; the design carries the dialect in CEnv and as an argument where no env exists.

@@ -61,7 +61,8 @@ jobs:
   # gating; see plans/plan-v1-port.md.  Gated above, in the harness job:
   # v1 codegen seed for seed against the Reaver->v1 oracle
   # (test_target_v1.py, test_v1_oracle.py), linking and PinIds
-  # (test_emit_v1.py), and the v1 pin store (test_pin_store_v1.py).
+  # (test_emit_v1.py), the v1 pin store (test_pin_store_v1.py), and the
+  # self-host's v1 codegen against Python's (test_selfhost_tree.py).
   plan-v1-shadow:
     name: PLAN v1 shadow (marduk.v1)
     runs-on: ubuntu-latest
@@ -109,6 +110,7 @@ jobs:
           tests/bootstrap/test_modules.py tests/bootstrap/test_programs.py
           tests/bootstrap/test_typeclasses.py tests/bootstrap/test_m20_syntax.py
           tests/compiler/test_lexer.py tests/compiler/test_driver.py
+          tests/compiler/test_selfhost_tree.py
           tests/demos/test_calculator.py tests/demos/test_prelude_use.py
           tests/prelude/test_core_combinators.py tests/prelude/test_core_nat.py
           --deselect tests/compiler/test_emit.py::TestEmitBindAndProgram::test_emit_bind_correctness

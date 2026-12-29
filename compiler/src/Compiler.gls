@@ -609,17 +609,19 @@ type PlanVal =
                                     -- invocation, only for handler dispatch).
                                     -- Mirrors Python's effect_op_tags dict
                                     -- (bootstrap/codegen.py L754).
-  | POp Nat (Pair Nat Nat)          -- PLAN v1 named op: (gateway, (name,
-                                    -- arity)), gateway 66 (BPLAN) or 82
-                                    -- (RPLAN).  Made only in dialect 1, by
-                                    -- cg_make_gateway_prim and the Elim
-                                    -- builders, where Reaver's PLAN calls
-                                    -- the op through its gateway pin.  A v1
-                                    -- op is a marduk.v1 value the self-host
-                                    -- cannot build; Python reads the marker
-                                    -- as bootstrap.v1_ops.OPS[name] (an
-                                    -- RPLAN op, or a missing name or arity,
-                                    -- has no v1 value).
+  | PPrim Nat (Pair Nat Nat)        -- PLAN v1 named primitive (target.prim):
+                                    -- (op space, (name, arity)); op space 66
+                                    -- is BPLAN, 82 RPLAN (the numbers of
+                                    -- Reaver's gateway pins).  Made only in
+                                    -- dialect 1, by cg_make_gateway_prim and
+                                    -- cg_elim, where Reaver's PLAN calls the
+                                    -- op through its gateway pin.  A v1 op is
+                                    -- a marduk.v1 value the self-host cannot
+                                    -- build; the tree gate
+                                    -- (tests/compiler/test_selfhost_tree.py)
+                                    -- reads the marker as V1Target.prim does.
+                                    -- The emitters print '!' for it: Plan
+                                    -- Assembler is Reaver's, dialect 0 only.
 
 -- Compilation environment (5 fields → nested Pairs)
 -- globals : List (Pair Nat PlanVal)
@@ -3718,9 +3720,6 @@ let cenv_dialect : CEnv → Nat
 let cenv_empty_in : Nat → CEnv
   = λ d → MkCEnv (MkPair Nil Nil) (MkPair 0 (MkPair None d))
 
-let cenv_empty : CEnv
-  = cenv_empty_in 0
-
 -- cenv_make: an env with the given fields and the dialect of `env`.
 let cenv_make : CEnv → List (Pair Nat PlanVal) → List (Pair Nat Nat) → Nat → Option Nat → CEnv
   = λ env g l a s → MkCEnv (MkPair g l) (MkPair a (MkPair s (cenv_dialect env)))
@@ -3942,9 +3941,9 @@ let cg_quote_nat : Nat → Nat → PlanVal
 -- -------------------------------------------------------------------
 
 -- pv_fun / pv_arg: the halves of a PApp.  Call them only on a PApp: the
--- bootstrap compiles `| PApp .. → .. | _ → v` so that a unary
--- constructor other than PNat 0's tag returns 0, not v (the subst_reaver
--- note below).
+-- bootstrap compiles `| PApp .. → .. | _ → v` so that any unary
+-- constructor (PNat and PPin included) returns 0, not v (issue #120; the
+-- subst_reaver note below).
 let pv_fun : PlanVal → PlanVal
   = λ v → match v { | PApp f _ → f | _ → v }
 
@@ -4056,12 +4055,12 @@ let cg_apply : Nat → PlanVal → PlanVal → Nat → PlanVal
 let cg_ensure_pin : PlanVal → PlanVal
   = λ v → match v { | PPin _ → v | _ → PPin v }
 
--- cg_build_elim_v1: Elim id id app_fn z m scr in v1 (target_v1.elim_top,
+-- cg_elim_v1: Elim id id app_fn z m scr in v1 (target_v1.elim_top,
 -- elim_body): the Elim op applied directly at top level; in a law body, a
 -- call of the quoted op.
-let cg_build_elim_v1 : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+let cg_elim_v1 : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
   = λ app_fn z m scr arity →
-      let elim = POp 66 (MkPair 1835625541 6) in   -- "Elim"
+      let elim = PPrim 66 (MkPair 1835625541 6) in   -- "Elim"
       let id_pin = PPin id_law in
       match (nat_eq arity 0) {
         | 0 →
@@ -4070,38 +4069,42 @@ let cg_build_elim_v1 : PlanVal → PlanVal → PlanVal → PlanVal → Nat → P
         | _ → PApp (PApp (PApp (PApp (PApp (PApp elim id_pin) id_pin) app_fn) z) m) scr
       }
 
--- cg_build_op2_reaver: cg_build_op2 for Reaver's PLAN.
-let cg_build_op2_reaver : PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ z m scr arity →
+-- cg_elim_reaver: cg_elim for Reaver's PLAN, BPLAN-66-wrapped —
+-- ((#pin 66) (Elim id id app_fn z m scr)).  Mirrors bootstrap/codegen.py::
+-- _elim_app (arity=0) / _elim_body (arity>0).  The Pin'd nat 66 is BPLAN's
+-- named-op gateway ('B'); the inner head is the name nat for "Elim", which
+-- Reaver's `op 66` dispatch decodes back to the 6-arg Elim primitive.
+-- Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so the legacy
+-- `(#pin 2) ...` direct-dispatch form would fire after one arg.
+let cg_elim_reaver : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ app_fn z m scr arity →
       let bplan_pin = PPin (PNat 66) in
       let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
       let id_pin = PPin id_law in
       match (nat_eq arity 0) {
         | 0 →
-            -- Body context: quote-wrap constants, build via cg_bapp.
             let name_quoted = PApp (PNat 0) elim_head in
             let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) id_pin) z) m) scr in
+            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) app_fn) z) m) scr in
             cg_bapp 0 bplan_quoted inner
         | _ →
-            -- Top level: direct App spine; outer wrap is the BPLAN-66 pin.
-            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) id_pin) z) m) scr in
+            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) app_fn) z) m) scr in
             PApp bplan_pin inner
       }
 
--- cg_build_op2: Elim id id id z m scr.  In Reaver, BPLAN-66-wrapped —
--- ((#pin 66) (Elim id id id z m scr)); in v1, cg_build_elim_v1.
--- Mirrors bootstrap/codegen.py::_elim_app (arity=0) / _elim_body (arity>0).
--- The Pin'd nat 66 is BPLAN's named-op gateway ('B'); the inner head is the
--- name nat for "Elim", which Reaver's `op 66` dispatch decodes back to the
--- 6-arg Elim primitive. Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so
--- the legacy `(#pin 2) ...` direct-dispatch form would fire after one arg.
-let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ dia z m scr arity →
+-- cg_elim: Elim id id app_fn z m scr — case on scr: a nat (z, or m of its
+-- predecessor) or an App (app_fn); pins and laws go to id.  In law-body
+-- position when arity > 0.  target.elim_top / elim_body.
+let cg_elim : Nat → PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia app_fn z m scr arity →
       match dia {
-        | 0 → cg_build_op2_reaver z m scr arity
-        | _ → cg_build_elim_v1 (PPin id_law) z m scr arity
+        | 0 → cg_elim_reaver app_fn z m scr arity
+        | _ → cg_elim_v1 app_fn z m scr arity
       }
+
+-- cg_build_op2: cg_elim with id for the App case (a nat dispatch).
+let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia z m scr arity → cg_elim dia (PPin id_law) z m scr arity
 
 -- cg_b_decimal_go: build the LE-packed-bytes nat of n's decimal digits.
 -- `acc` accumulates digits from least-significant up; `shift` is the byte
@@ -4130,44 +4133,6 @@ let cg_b_decimal : Nat → Nat
         | 0 → cg_b_decimal_go n 0 0
         | _ → 0x30
       }
-
--- cg_build_reflect_dispatch_reaver: cg_build_reflect_dispatch for Reaver's PLAN.
-let cg_build_reflect_dispatch_reaver : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ app_fn z m scr arity →
-      let bplan_pin = PPin (PNat 66) in
-      let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
-      let id_pin = PPin id_law in
-      match (nat_eq arity 0) {
-        | 0 →
-            let name_quoted = PApp (PNat 0) elim_head in
-            let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) app_fn) z) m) scr in
-            cg_bapp 0 bplan_quoted inner
-        | _ →
-            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) app_fn) z) m) scr in
-            PApp bplan_pin inner
-      }
-
--- cg_build_reflect_dispatch: BPLAN-66-wrapped Elim with custom app handler —
--- ((#pin 66) (Elim id id app_fn z m scr)).  Same shape as cg_build_op2 but
--- `app_fn` replaces the `id` handler for the App case (used by reflect/show).
-let cg_build_reflect_dispatch : Nat → PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ dia app_fn z m scr arity →
-      match dia {
-        | 0 → cg_build_reflect_dispatch_reaver app_fn z m scr arity
-        | _ → cg_build_elim_v1 app_fn z m scr arity
-      }
-
--- cg_build_reflect_app: Case_(id, id, app_fn, z, const2(0), scr)
--- used when App branch is the real handler and Nat cases are trivial
-let cg_build_reflect_app : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ dia app_fn z scr arity →
-      let const2_pin = PPin const2_law in
-      let m = match (nat_eq arity 0) {
-                | 0 → cg_bapp dia const2_pin (PApp (PNat 0) (PNat 0))
-                | _ → PApp const2_pin (PNat 0)
-              } in
-      cg_build_reflect_dispatch dia app_fn z m scr arity
 
 -- cg_apply_params: bapp acc to N(idx), N(idx+1), ..., N(max)
 let cg_apply_params : Nat → PlanVal → Nat → Nat → PlanVal
@@ -5934,10 +5899,10 @@ let cg_build_unary_handler_body : List MatchArm → Option (Pair (Option Nat) Ex
                                                     wild (PNat pred_idx) m_ext_env ce ctab m_hint in
                                     let m_succ_law = PPin (PLaw 0 (MkPair pred_idx m_inner)) in
                                     let m_body_val = cg_apply_params (cenv_dialect henv) m_succ_law 1 n_cap in
-                                    cg_build_reflect_dispatch (cenv_dialect henv) const2_wild wild_compiled m_body_val (PNat fun_idx) n_cap
+                                    cg_elim (cenv_dialect henv) const2_wild wild_compiled m_body_val (PNat fun_idx) n_cap
                                 | _ →
                                     -- con_tag == 0: arm fires for Nat 0; m is const_wild.
-                                    cg_build_reflect_dispatch (cenv_dialect henv) const2_wild arm_body_val const_wild (PNat fun_idx) n_cap
+                                    cg_elim (cenv_dialect henv) const2_wild arm_body_val const_wild (PNat fun_idx) n_cap
                               }
                         }
                   }
@@ -6213,7 +6178,7 @@ let cg_build_binary_handler_body : List MatchArm → Option (Pair (Option Nat) E
       --   tag>0 → outer m fires with pred=tag-1 (handled by cg_build_unary_m_body)
       let z_body = cg_build_unary_z_body field_arms henv arg_idx ce ctab hint in
       let m_body = cg_build_unary_m_body field_arms wild henv arg_idx ce ctab hint in
-      cg_build_reflect_dispatch (cenv_dialect henv) r3 z_body m_body (PNat fun_idx) (cenv_arity henv)
+      cg_elim (cenv_dialect henv) r3 z_body m_body (PNat fun_idx) (cenv_arity henv)
 
 -- cg_bodies_use_self: check if any body in list uses self-ref
 let cg_bodies_use_self : List Expr → CEnv → Nat
@@ -6609,7 +6574,7 @@ let cg_compile_con_match : PlanVal → List MatchArm → CEnv
                               let remaining = cg_build_nullary_remaining nullary_nat_arms in
                               let m_body = cg_build_m_body remaining wild env ce ctab hint in
                               let app_handler = cg_build_wild_app_handler wb env ce ctab hint in
-                              cg_build_reflect_dispatch (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
+                              cg_elim (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
                         }
                   }
             }
@@ -6619,7 +6584,7 @@ let cg_compile_con_match : PlanVal → List MatchArm → CEnv
             let remaining = cg_build_nullary_remaining nullary_nat_arms in
             let m_body = cg_build_m_body remaining wild env ce ctab hint in
             let app_handler = cg_build_app_handler field_arms wild env ce ctab hint in
-            cg_build_reflect_dispatch (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
+            cg_elim (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
       }
 
 -- cg_compile_fallback_match: wildcard/variable match (bind scrutinee if PatVar)
@@ -7514,9 +7479,11 @@ let cps_id_law : PlanVal = PLaw 0 (MkPair 1 (PNat 1))
 -- _id_open: L(2, 0, N(2)) — open-continuation identity: (dispatch, value) → value
 let cps_id_open : PlanVal = PLaw 0 (MkPair 2 (PNat 2))
 
--- _null_dispatch: L(3, name, P(0)) — drops all args, returns P(0)
+-- _null_dispatch: L(3, name, (0 0)) — drops all args, returns the nat 0.
+-- The quote, as Python's _NULL_DISPATCH: a body of <0> would return the
+-- Pin opcode pin, which Reaver cannot dispatch (codegen.py body_nat).
 let nn_null_dispatch : Nat = 0x68637461707369645f6c6c756e5f  -- "_null_dispatch"
-let cps_null_dispatch : PlanVal = PLaw nn_null_dispatch (MkPair 3 (PPin (PNat 0)))
+let cps_null_dispatch : PlanVal = PLaw nn_null_dispatch (MkPair 3 (PApp (PNat 0) (PNat 0)))
 
 -- Law bodies below use ``cg_bapp`` (= App(App(N 0, f), x)) for every
 -- application node so the emit-side body printer reads them as plain
@@ -8501,12 +8468,12 @@ let cg_make_gateway_prim_reaver : Nat → Nat → Nat → PlanVal
       PPin (PLaw prim_name (MkPair prim_arity body))
 
 -- cg_make_gateway_prim: the named primitive `prim_name` of the given
--- arity: in Reaver, the Pin'd gateway law above; in v1, the POp marker.
+-- arity: in Reaver, the Pin'd gateway law above; in v1, the PPrim marker.
 let cg_make_gateway_prim : Nat → Nat → Nat → Nat → PlanVal
   = λ dia gateway_op prim_name prim_arity →
       match dia {
         | 0 → cg_make_gateway_prim_reaver gateway_op prim_name prim_arity
-        | _ → POp gateway_op (MkPair prim_name prim_arity)   -- target_v1.prim
+        | _ → PPrim gateway_op (MkPair prim_name prim_arity)   -- target_v1.prim
       }
 
 -- cg_make_bplan_prim: gateway 66 ('B') wrapper.  Kept as a named alias so
@@ -9698,7 +9665,9 @@ let cg_pass3 : List Decl → Nat → CEnv → List (Pair Nat (Pair Nat (Pair Nat
 -- the contract matches the Python bootstrap (`bootstrap/codegen.py::
 -- compile_program` returns a dict in insertion order).
 -- compile_program_in: compile_program with law bodies spelled in dialect
--- `d` (0 = Reaver's PLAN, 1 = PLAN v1; see CEnv).
+-- `d` (0 = Reaver's PLAN, 1 = PLAN v1; see CEnv).  emit_program takes
+-- dialect 0 output only; dialect 1 output is read by the tree gate
+-- (tests/compiler/test_selfhost_tree.py), which hands it to Python.
 let compile_program_in : Nat → List Decl → Nat → List (Pair Nat PlanVal)
   = λ d decls mod_name →
       let env0 = cg_register_builtins (cenv_empty_in d) in
@@ -10484,6 +10453,9 @@ let emit_bval_dispatch
             -- reach emit.  Produce a '!' byte so any leak fails Reaver's
             -- Plan Asm parse and points at the responsible law.
             bytes_singleton 0x21
+        | PPrim _ _ →
+            -- A v1 primitive (dialect 1) has no Plan Assembler form.
+            bytes_singleton 0x21
       }
 
 -- emit_body_val: ties the knot for emit_bval_dispatch.
@@ -10553,6 +10525,9 @@ let emit_pval_dispatch : (PlanVal → Bytes) → PlanVal → Bytes
         | PNamed n _ → name_to_symbol n
         | PMutual _ →
             -- See emit_bval_dispatch: PMutual should never reach emit.
+            bytes_singleton 0x21
+        | PPrim _ _ →
+            -- See emit_bval_dispatch: dialect 1 output has no Plan Asm.
             bytes_singleton 0x21
       }
 

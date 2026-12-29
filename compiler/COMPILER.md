@@ -219,7 +219,12 @@ The full pipeline lives in a single file. Major sections:
   bare-name `EVar` references to `Module.name` nats. Constructors from
   `DType` are already FQ-emitted by the parser; `DExt` items are registered
   as opaque globals.
-- **Codegen:** `compile_program : List Decl → Nat → List (Pair Nat PlanVal)`.
+- **Codegen:** `compile_program : List Decl → Nat → List (Pair Nat PlanVal)`,
+  which is `compile_program_in 0`. `compile_program_in d` spells law bodies
+  in dialect `d`: 0 for Reaver's PLAN, 1 for PLAN v1 (as
+  `bootstrap/target_v1.py`; the dialect rides in `CEnv`). Dialect 1 names
+  primitives with the `PPrim` marker, which only the tree gate reads;
+  `emit_program` takes dialect 0 output.
   Three-pass compilation: DType (constructor registration), DExt (external
   opcode binding), DLet (function compilation). Key implementation notes:
   - **pred_env bootstrap limitation:** when a `match` has multiple
@@ -245,7 +250,14 @@ The `compile_program` entry point is exported and verified to compile end-to-end
 
 ### Self-hosting validation
 
-Validation runs in two paths:
+Validation runs in these paths:
+
+- **Tree gate** (active, `tests/compiler/test_selfhost_tree.py`): the
+  compiled self-host runs `compile_program_in` under the harness on the
+  Phase G3 sources and further handler and v1-spelling fixtures; the
+  decoded trees must equal Python's `compile_program` under the matching
+  target, binding for binding, in both dialects. Known divergences are
+  strict xfails.
 
 - **BPLAN harness** (active): the Python bootstrap compiles `Compiler.gls`,
   the `plan2pv` bridge converts each PLAN value to a GLS `PlanVal` ADT value,
@@ -331,6 +343,7 @@ tests/compiler/
   test_emit.py         ← Plan Assembler emitter tests
   test_driver.py       ← driver tests
   test_selfhost.py     ← self-hosting validation
+  test_selfhost_tree.py ← self-host codegen trees vs Python's, both dialects
   test_m11.py          ← GLS DeclClass/DeclInst (typeclass) tests
   test_m12_effects.py  ← GLS effects + DeclUse tests
 ```

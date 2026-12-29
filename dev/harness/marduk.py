@@ -19,7 +19,9 @@ Public surface mirrors ``dev.harness.bplan``:
 
 Both jet-registration functions read the same ``_COMPILER_JETS`` and
 ``_PRELUDE_JETS`` tables ``dev.harness.bplan`` does, so the migration
-inherits jet coverage exactly. The legacy backend stays untouched —
+inherits jet coverage exactly; three of them (``Compiler.bytes_length``,
+``bytes_content``, ``bytes_concat``) are then replaced by Marduk-native
+versions (``_COMPILER_JETS_MARDUK``), which force the pair fields. The legacy backend stays untouched —
 nothing here mutates anything in ``dev/harness/{plan,bplan}.py``.
 
 The converter is recursive on the legacy Val tree. For programs of

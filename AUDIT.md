@@ -536,6 +536,15 @@ so future sessions can pick up where the current one stopped.)
       BPLAN harness the two already emit different law bodies for effect
       programs, before and after D10. Effect lowering in `Compiler.gls`
       is unchecked against Python.
+      *Partly addressed (2026-12-29, PLAN v1 stage D):* the self-host tree
+      gate (`tests/compiler/test_selfhost_tree.py`) compares the two
+      compilers' trees on effect handlers with resume in head, argument,
+      passed, `let` and `once` positions, two-op and partial handlers, and
+      `pure`/`run`, in both dialects. Still divergent, as strict xfails
+      there: a handler arm using a parameter of the enclosing lambda (the
+      self-host compiles it as 0), and typeclass instance methods. Reviews
+      also reported effect programs that self-call from a
+      `do`-continuation as divergent; these are not fixtures yet.
       (c) A `fix` inside a named function cannot see the enclosing
       function's locals or the function itself (`_compile_fix` builds a
       fresh `Env`); unchanged by D10.

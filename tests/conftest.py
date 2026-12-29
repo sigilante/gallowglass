@@ -26,7 +26,9 @@ through ``dev.harness.eval`` (CI's ``plan-v1-shadow`` file list, and the rest
 of the suite outside ``reaver_only`` and ``tests/reaver/``).  What tests v1
 on every backend: ``tests/bootstrap/test_target_v1.py`` (v1 codegen seed for
 seed against the Reaver->v1 oracle), ``test_v1_oracle.py``,
-``test_emit_v1.py`` and ``tests/sanity/test_pin_store_v1.py``.
+``test_emit_v1.py``, ``tests/sanity/test_pin_store_v1.py``, and
+``tests/compiler/test_selfhost_tree.py`` (the self-host's dialect 1 codegen
+against ``V1Target``).
 """
 
 import pytest
