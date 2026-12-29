@@ -97,7 +97,6 @@ syntax (spec/06-surface-syntax.md).
 
 | Feature | Reason |
 |---|---|
-| Effect rows in types | Parsed and unified; a computation never passes for a plain value (issue #113); `Abort`/`External` not enforced (AUDIT.md B5) |
 | Contracts (`\| pre`, `\| post`) | No solver in bootstrap |
 | Row-polymorphic records | Deferred post-1.0 |
 
@@ -108,9 +107,12 @@ syntax (spec/06-surface-syntax.md).
 
 ### 2.3 Effect Handling
 
-The bootstrap type checker ignores effect rows. Functions may include effect
-annotations (the parser accepts them), but the type checker treats all types as if
-the annotation were absent. This is sound for the bootstrap dialect.
+The bootstrap type checker enforces effect rows (issue #113): a computation
+type never unifies with a plain type, a do-bind keeps the effects of both
+sides, `pure` and `run` are typed, and `handle` discharges an effect only
+when every operation of it has a deep arm. Handler arms are typed as plain
+values, as the CPS encoding produces them (spec/05-type-system.md §5.5,
+issue #124). `Abort` and `External` are not yet enforced (AUDIT.md B5).
 
 ### 2.4 Restricted-dialect idioms
 
@@ -317,7 +319,7 @@ AST (bootstrap/ast.py)
     ▼  bootstrap/scope.py
 Qualified AST
     │
-    ▼  bootstrap/typecheck.py   (restricted HM, effects ignored)
+    ▼  bootstrap/typecheck.py   (restricted HM with effect rows)
 Typed AST
     │
     ▼  bootstrap/codegen.py     (de Bruijn, constructors, opcode dispatch)

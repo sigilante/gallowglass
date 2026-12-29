@@ -728,13 +728,13 @@ def test_handle_return_type_mismatch():
 eff Counter {
   tick : Nat → Nat
 }
-let bad_handler : Nat → Nat
-  = λ nn → handle nn {
+let bad_handler
+  = λ nn → run (handle (tick nn) {
       | return xx  → True
-      | tick vv kk → kk vv
-    }
+      | tick vv kk → 0
+    })
 '''
-    check_error(src, 'cannot unify')
+    check_error(src, "cannot unify 'Nat' with 'Bool'")
 
 def test_row_var_generalized():
     """A function with an open row variable in its type gets it generalized."""
@@ -868,8 +868,8 @@ def test_pp_scheme_constraint_no_vars():
 #      in its effect row.  `spec/05-type-system.md` defines E0011 for the
 #      missing-External diagnostic.
 #
-# Neither is enforced today; `bootstrap/typecheck.py` is permissive about
-# effects in non-handle positions.  These two tests are `xfail(strict=True)`
+# Neither is enforced today: `bootstrap/typecheck.py` checks effect rows
+# (issue #113) but treats `Abort` and `External` as ordinary effects.  These two tests are `xfail(strict=True)`
 # regression gates: each test body asserts the *correct-future* behaviour
 # (`TypecheckError` with the relevant fragment in the message).  Today
 # they correctly xfail because the type checker silently accepts the
@@ -949,7 +949,9 @@ let leak : Nat → Nat = λ nn → tick nn
 #
 # A computation is a CPS value at run time, so a computation type never
 # unifies with a plain type; a do-bind unions the rows of its two sides;
-# `pure` and `run` are typed; `handle` discharges exactly its arms' effects.
+# `pure` and `run` are typed; `handle` discharges an effect only when every
+# operation of it has a deep arm; a signature's row variables are rigid; and
+# a closed row widens at each use of a name (spec/05-type-system.md §7.1).
 
 _KNOW = """eff Know {
   read : Nat → Nat
@@ -1027,6 +1029,97 @@ def test_113_run_needs_an_empty_row():
     src = ('let ff : Nat → Nat = λ nn → run (handle (vv ← peek nn in read vv) {\n'
            '  | return rr → rr\n  | read qq kk → kk 7\n})\n')
     check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+_TWO = """eff Two {
+  one : Nat → Nat
+  two : Nat → Nat
+}
+"""
+
+
+def test_113_partial_handler_keeps_the_effect():
+    # `two` has no arm, so codegen forwards it out of the handler: Two
+    # stays in the row and `run` must reject it.
+    src = ('let main : Nat = run (handle (two 0) {\n'
+           '  | return rr → 100\n  | one aa kk → kk 1\n})\n')
+    check_error(_TWO + src, 'closed effect row missing: Two')
+
+
+def test_113_full_handler_discharges_the_effect():
+    src = ('let main : Nat = run (handle (two 0) {\n'
+           '  | return rr → 100\n  | one aa kk → kk 1\n  | two aa kk → kk 2\n})\n')
+    assert 'Test.main' in pipeline(_TWO + src)
+
+
+def test_113_once_arm_keeps_the_effect():
+    # spec §5.3: a `once` continuation still performs the effect.
+    src = ('let main : Nat = run (handle (xx ← read 1 in read xx) {\n'
+           '  | return rr → rr\n  | once read qq kk → kk 10\n})\n')
+    check_error(_KNOW + src, 'closed effect row missing: Know')
+
+
+def test_113_missing_return_arm_is_identity():
+    src = 'let main : Text = run (handle (pure 5) {\n  | read qq kk → "a"\n})\n'
+    check_error(_KNOW + src, 'cannot unify')
+
+
+def test_113_signature_row_variable_is_rigid():
+    check_error(_KNOW + 'let leak : Nat → {r} Nat = λ nn → peek nn\n',
+                "effect row variable 'r'")
+    check_error(_KNOW + 'let leak : Nat → {Know | r} Nat = λ nn → peek nn\n',
+                "effect row variable 'r'")
+
+
+def test_113_handler_combinator_keeps_the_callers_row():
+    body = ' = λ cc → handle cc {\n  | return rr → rr\n  | read qq kk → kk 1\n}\n'
+    te = pipeline(_KNOW + 'let with_know : ({Know | r} Nat) → {r} Nat' + body)
+    assert 'Test.with_know' in te
+    check_error(_KNOW + 'let with_know : ({Know | r} Nat) → {} Nat' + body,
+                'cannot unify effect row')
+    check_error(_KNOW + 'let force : ({r} Nat) → Nat = λ cc → run cc\n',
+                'cannot unify effect row')
+
+
+def test_113_closed_row_does_not_grow_through_unification():
+    # `sneak`'s parameter row meets the closed {Know} and then an open
+    # row with Observe; the second must not reopen the first.
+    src = ('let only_know : ({Know} Nat) → {Know} Nat = λ cc → cc\n'
+           'let sneak = λ cc → let aa = (if True then cc else pure 0) in\n'
+           '  let dd = only_know cc in let ee = (if True then cc else peek 1) in dd\n'
+           'let caller : Nat → {Know} Nat = λ nn → sneak (peek nn)\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+def test_113_closed_row_widens_at_use():
+    # spec §7.1: a {} or {Know} computation can be used where more
+    # effects are allowed.
+    pre = _KNOW + 'let three : {} Nat = pure 3\nlet kn : {Know} Nat = read 1\n'
+    for src in ['let aa : Nat → {Know} Nat = λ nn → xx ← three in read xx\n',
+                'let aa : Nat → {Know} Nat = λ nn → xx ← read nn in three\n',
+                'let aa : Nat → {Know, Observe} Nat = λ nn → xx ← peek nn in kn\n',
+                'let aa : Nat = run (handle three {\n'
+                '  | return rr → rr\n  | read qq kk → kk 1\n})\n']:
+        assert 'Test.aa' in pipeline(pre + src), src
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'codegen: a deep resume from an arm whose op tag is > 0 reinstalls the '
+    'handler through N(0) inside a lifted tag-chain law, so the next '
+    'operation gets stuck (bootstrap/codegen.py _compile_dispatch_fn)'))
+def test_113_state_handler_runs():
+    from bootstrap.codegen import compile_program
+    from dev.harness.eval import bevaluate
+    src = ('eff St {\n  get : Nat → Nat\n  put : Nat → Nat\n}\n'
+           'let main : Nat = run (handle (xx ← get 0 in yy ← put 9 in zz ← get 0 in pure zz) {\n'
+           '  | return rr → λ st → rr\n'
+           '  | get uu kk → λ st → kk st st\n'
+           '  | put nw kk → λ st → kk 0 nw\n'
+           '}) 6\n')
+    pipeline(src)
+    prog = parse(lex(src, '<test>'), '<test>')
+    resolved, _ = resolve(prog, 'Test', {}, '<test>')
+    assert bevaluate(compile_program(resolved, 'Test')['Test.main']) == 9
 
 
 # ---------------------------------------------------------------------------

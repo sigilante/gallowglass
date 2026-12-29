@@ -561,8 +561,10 @@ so future sessions can pick up where the current one stopped.)
       compiler does not enforce.
       *Fixed 2026-12-30 (issue #113): a computation type never unifies
       with a plain type; a do-bind unions the rows of both sides; `pure`
-      and `run` are typed; `handle` discharges exactly its arms' effects
-      and keeps the rest (it used to drop them all). The gate test is no
+      and `run` are typed; `handle` discharges an effect only when every
+      operation of it has a deep arm, and keeps the rest (it used to drop
+      them all); a signature's row variables are rigid; a closed row
+      widens at each use (spec/05 §7.1). The gate test is no
       longer an xfail; `test_113_*` cover the rest. Value-to-computation
       subsumption is gone from spec/05 §3.4 and §7.1. Still open: B5
       (`Abort`, `External`).*

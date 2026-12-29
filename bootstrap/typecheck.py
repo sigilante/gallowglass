@@ -12,7 +12,10 @@ Implements Algorithm W (Hindley-Milner) with:
     it.  A computation type never unifies with a plain type, so `Nat →
     Nat` cannot perform an effect; a do-bind unions the rows of its two
     sides; `pure : a → {r} a` and `run : {} a → a` are builtins; `handle`
-    discharges exactly its arms' effects (issue #113).  Handler arm
+    discharges an effect only when every operation of it has a deep arm;
+    a signature's row variables are rigid while its body is checked; and a
+    closed row widens at each use of a name (spec §7.1) (issue #113).
+    Handler arm
     bodies and continuations are plain values, matching the CPS encoding
     (spec/05-type-system.md §5.5; the encoding bug is issue #124).
     Abort/External are not enforced
@@ -264,6 +267,9 @@ class TypeChecker:
         self._counter = 0
         # Global type environment: fq_name -> Scheme
         self.type_env: TypeEnv = {}
+        # Effect name → fully-qualified names of its operations, so that
+        # `handle` discharges an effect only when every operation is handled.
+        self.eff_ops: dict[str, set] = {}
         # Class method signatures: class_fq -> {method_name: Scheme}
         self.class_methods: dict[str, dict[str, Scheme]] = {}
         # Instance database: class_fq -> set of concrete fq type names
@@ -327,18 +333,20 @@ class TypeChecker:
         """Chase tail pointers and return (effects_dict, tail_meta_or_None).
 
         Merges chained TRow values into a single flat dict.  The returned
-        tail is either None (closed) or a TMeta that hasn't been resolved yet.
+        tail is None (closed), a TMeta that hasn't been resolved yet (open),
+        or a TBound: the rigid row variable of the signature being checked,
+        which equals only itself.
         """
         row = self.deref(row)
-        if isinstance(row, TMeta):
-            return {}, row      # unknown open row
+        if isinstance(row, (TMeta, TBound)):
+            return {}, row      # unknown open row, or a rigid signature row
         if not isinstance(row, TRow):
             return {}, None     # shouldn't happen; treat as closed
         effects: dict = dict(row.effects)
         tail = row.tail
         while tail is not None:
             d = self.deref(tail)
-            if isinstance(d, TMeta):
+            if isinstance(d, (TMeta, TBound)):
                 tail = d
                 break
             if not isinstance(d, TRow):
@@ -350,6 +358,67 @@ class TypeChecker:
                     effects[k] = v
             tail = d.tail
         return effects, tail
+
+    def _row_missing(self, tail: Any, missing: dict) -> str:
+        names = ', '.join(sorted(missing))
+        if isinstance(tail, TBound):
+            return (f"effect row variable '{tail.name}' of the signature "
+                    f"cannot contain: {names} (list it in the row)")
+        return f"closed effect row missing: {names}"
+
+    def _open_rows(self, ty: Any) -> Any:
+        """Open the closed rows of `ty` in covariant positions.
+
+        A computation that performs effects E can be used where more effects
+        are allowed (spec/05-type-system.md §7.1), so each use of a variable
+        whose type ends in `{E} τ` sees `{E | ρ} τ` with a fresh ρ.  Rows in
+        argument positions stay as written: a function that needs a `{}`
+        argument (to `run` it, say) must not be handed an effectful one.
+        """
+        ty = self.deref(ty)
+        if isinstance(ty, TArr):
+            return TArr(ty.dom, self._open_rows(ty.cod))
+        if isinstance(ty, TComp):
+            effects, tail = self._flatten_row(ty.row)
+            row = TRow(effects, self.fresh()) if tail is None else ty.row
+            return TComp(row, self._open_rows(ty.ty))
+        return ty
+
+    def _row_vars(self, ty: Any, into: set) -> set:
+        """Names of the TBound row tails in a scheme body."""
+        if isinstance(ty, TArr):
+            self._row_vars(ty.dom, into)
+            self._row_vars(ty.cod, into)
+        elif isinstance(ty, TApp):
+            self._row_vars(ty.fun, into)
+            self._row_vars(ty.arg, into)
+        elif isinstance(ty, TTup):
+            for e in ty.elems:
+                self._row_vars(e, into)
+        elif isinstance(ty, TComp):
+            self._row_vars(ty.row, into)
+            self._row_vars(ty.ty, into)
+        elif isinstance(ty, TRow):
+            for args in ty.effects.values():
+                for a in args:
+                    self._row_vars(a, into)
+            if isinstance(ty.tail, TBound):
+                into.add(ty.tail.name)
+            elif isinstance(ty.tail, TRow):
+                self._row_vars(ty.tail, into)
+        return into
+
+    def _instantiate_signature(self, scheme: Scheme) -> Any:
+        """Instantiate a declared signature for checking its own body.
+
+        Row variables stay rigid (TBound): the body must be polymorphic in
+        them, so `Nat → {r} Nat` cannot perform an effect by letting `r`
+        absorb it.  Type variables are still instantiated as metas, as
+        before (they are not yet rigid).
+        """
+        rigid = self._row_vars(scheme.body, set())
+        sub = {v: self.fresh() for v in scheme.vars if v not in rigid}
+        return self._replace_bounds(scheme.body, sub)
 
     def unify(self, t1: Any, t2: Any, loc: Loc) -> None:
         t1 = self.deref(t1)
@@ -420,40 +489,38 @@ class TypeChecker:
                         f"effect '{name}': argument arity mismatch", loc)
                 for a1, a2 in zip(args1, args2):
                     self.unify(a1, a2, loc)
-            if only1 or only2:
-                # Asymmetric: excess effects flow into the other side's tail
-                fresh_shared = self.fresh()
-                if only2:
-                    if tail1 is None:
+            # A tail is open (TMeta), closed (None) or rigid (TBound, a
+            # signature's row variable).  Only an open tail can take the
+            # other side's extra effects, and what remains after them is
+            # shared: closed or rigid if either side is, fresh otherwise.
+            open1 = isinstance(tail1, TMeta)
+            open2 = isinstance(tail2, TMeta)
+            if only2 and not open1:
+                raise TypecheckError(self._row_missing(tail1, only2), loc)
+            if only1 and not open2:
+                raise TypecheckError(self._row_missing(tail2, only1), loc)
+            if open1 and open2:
+                if tail1.id == tail2.id:
+                    if only1 or only2:
                         raise TypecheckError(
-                            f"closed effect row missing: {', '.join(sorted(only2))}", loc)
-                    self.unify(tail1, TRow(only2, fresh_shared), loc)
-                else:
-                    # only1 non-empty, only2 empty
-                    if tail1 is None:
-                        pass  # t1 closed and has everything t2 has — tails below
-                    else:
-                        self.unify(tail1, TRow(only2, fresh_shared), loc)
-                if only1:
-                    if tail2 is None:
-                        raise TypecheckError(
-                            f"closed effect row missing: {', '.join(sorted(only1))}", loc)
-                    self.unify(tail2, TRow(only1, fresh_shared), loc)
-                else:
-                    if tail2 is None:
-                        pass
-                    else:
-                        self.unify(tail2, TRow(only1, fresh_shared), loc)
-            else:
-                # Same explicit effects; unify tails directly
-                if tail1 is None and tail2 is None:
-                    pass
-                elif tail1 is None:
-                    self.unify(tail2, TRow({}, None), loc)
-                elif tail2 is None:
-                    self.unify(tail1, TRow({}, None), loc)
+                            f"infinite effect row: ?{tail1.id} would contain "
+                            f"{', '.join(sorted({**only1, **only2}))}", loc)
+                elif only1 or only2:
+                    rest = self.fresh()
+                    self.unify(tail1, TRow(only2, rest), loc)
+                    self.unify(tail2, TRow(only1, rest), loc)
                 else:
                     self.unify(tail1, tail2, loc)
+            elif open1:
+                self.unify(tail1, TRow(only2, tail2), loc)
+            elif open2:
+                self.unify(tail2, TRow(only1, tail1), loc)
+            elif not (tail1 is None and tail2 is None
+                      or isinstance(tail1, TBound) and isinstance(tail2, TBound)
+                      and tail1.name == tail2.name):
+                raise TypecheckError(
+                    f"cannot unify effect row '{_pp(TRow(e1, tail1), self)}' "
+                    f"with '{_pp(TRow(e2, tail2), self)}'", loc)
             return
 
         # ---- Computation type unification ----
@@ -470,7 +537,8 @@ class TypeChecker:
             raise TypecheckError(
                 f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}': "
                 f"a computation is not a plain value (`pure v` makes a "
-                f"computation; `run` or `handle` takes its value)", loc)
+                f"computation; `run` takes its value once `handle` has "
+                f"discharged its effects)", loc)
 
         raise TypecheckError(
             f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}'", loc)
@@ -930,6 +998,7 @@ class TypeChecker:
             else:
                 arg_ty = TCon('⊤')
                 ret_ty = op_mono
+            self.eff_ops.setdefault(decl.name, set()).add(fq_op)
             eff_row = TRow({decl.name: eff_args}, row_var)
             op_return = TComp(eff_row, ret_ty)
             full_ty = TArr(arg_ty, op_return)
@@ -1065,9 +1134,9 @@ class TypeChecker:
         if isinstance(expr, ExprVar):
             name = str(expr.name)
             if name in lenv:
-                return self._instantiate(lenv[name])
+                return self._open_rows(self._instantiate(lenv[name]))
             if name in self.type_env:
-                return self._instantiate(self.type_env[name])
+                return self._open_rows(self._instantiate(self.type_env[name]))
             raise TypecheckError(f"unbound variable '{name}'", expr.loc)
 
         if isinstance(expr, ExprApp):
@@ -1248,8 +1317,23 @@ class TypeChecker:
                             handled[name] = list(args)
                 arm_types.append((op_arg_ty, op_ret_val))
 
+            # An effect is discharged only when every one of its operations
+            # has a deep (non-`once`) arm.  Codegen forwards an operation
+            # with no arm to the enclosing handler, and a `once` arm's
+            # continuation forwards later operations the same way (spec §5.3),
+            # so in either case the effect stays in the result row.
+            deep_ops = {str(arm.op_name) for arm in expr.arms
+                        if isinstance(arm, HandlerOp) and not arm.once}
+            kept = {name: args for name, args in handled.items()
+                    if not (name in self.eff_ops
+                            and self.eff_ops[name] <= deep_ops)}
+            residual_row = TRow(kept, residual_tail)
+
             comp_ty = self.infer(lenv, expr.comp)
             self.unify(comp_ty, TComp(TRow(handled, residual_tail), alpha), expr.loc)
+            if not any(isinstance(arm, HandlerReturn) for arm in expr.arms):
+                # The default return arm is `return x → x`.
+                self.unify(alpha, beta, expr.loc)
 
             for arm, types in zip(expr.arms, arm_types):
                 if isinstance(arm, HandlerReturn):
@@ -1445,7 +1529,10 @@ class TypeChecker:
         """Type-check a single DeclLet, then generalize if unannotated."""
         fq = f"{prefix}.{decl.name}" if prefix else decl.name
         expected = self.type_env.get(fq, Scheme([], self.fresh()))
-        expected_mono = self._instantiate(expected)
+        if decl.type_ann is not None:
+            expected_mono = self._instantiate_signature(expected)
+        else:
+            expected_mono = self._instantiate(expected)
         body_ty = self.infer({}, decl.body)
         self.unify(expected_mono, body_ty, decl.loc)
         if decl.type_ann is None:
@@ -1462,7 +1549,10 @@ class TypeChecker:
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
             expected = self.type_env.get(fq, Scheme([], self.fresh()))
-            fq_to_mono[fq] = self._instantiate(expected)
+            if decl.type_ann is not None:
+                fq_to_mono[fq] = self._instantiate_signature(expected)
+            else:
+                fq_to_mono[fq] = self._instantiate(expected)
 
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name

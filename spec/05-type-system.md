@@ -273,12 +273,13 @@ Effect rows are unordered collections of effects, optionally open via a row vari
 | `{IO, Exn e \| r}` | `IO` and `Exn e`, plus whatever effects `r` represents |
 | `{r}` | An unknown set of effects |
 
-The empty row `{}` and the absence of an effect annotation are equivalent. Both mean the function is pure:
+Both the empty row `{}` and the absence of an effect annotation mean that nothing is performed, but they are different types. A type with no row is a plain value. A type written `{} τ` is a computation that performs no effects: it is what `pure v` and a fully handled `handle` produce, and what `run` takes. At run time a computation is a CPS value, so the two are not interchangeable (§7.1):
 
 ```gallowglass
--- These two signatures are identical:
+-- add returns a number:
 let add : Nat → Nat → Nat
-let add : Nat → Nat → {} Nat
+-- add_c returns a computation; `run (add_c 1 2)` is the number:
+let add_c : Nat → Nat → {} Nat
 ```
 
 ### 4.3 Row Unification
@@ -288,6 +289,8 @@ Row unification extends standard type unification to handle effect rows. Given t
 1. Decomposing both rows into their constituent effects and optional tail variable.
 2. For each effect present in one row, finding its counterpart in the other row (effects are matched by name and type arguments).
 3. Unifying the tail: if both rows have tail variables, unifying those variables; if one row is closed and the other open, constraining the open variable to include only the excess effects.
+
+When a declaration's body is checked against its signature, the signature's row variables are rigid: `r` in `Nat → {Know | r} Nat` stands for whatever effects the caller has, so the body cannot perform any effect beyond `Know` by letting `r` absorb it.
 
 Formally, a row is a set of effect entries plus an optional tail:
 
@@ -448,7 +451,13 @@ The rules above make `handle` the delimiter of its operations: an arm body is a 
 Γ ⊢ handle computation { ... } : {R} β
 ```
 
-This is faithful when nothing follows the `handle` before its `run`, as in `run (handle c { … })`. An arm cannot perform the residual effects `R`. When the encoding is fixed, the checker moves to the rules of §5.1–§5.3.
+This is faithful when nothing follows the `handle` before its `run`, as in `run (handle c { … })`. If something does follow it, a non-resuming arm's value skips it, and a resumed `kᵢ` returns the answer of the whole `run` rather than `β` (issue #124). An arm cannot perform the residual effects `R`. When the encoding is fixed, the checker moves to the rules of §5.1–§5.3.
+
+The bootstrap also implements these parts of §5.1–§5.3:
+
+- An effect `Eᵢ` is discharged only when every one of its operations has a deep arm. An operation with no arm is forwarded to the enclosing handler, and so are the operations a `once` arm's continuation performs (§5.3), so in either case `Eᵢ` stays in the result row.
+- A handler with no `return` arm uses `return x → x`, so `β = α`.
+- The state-passing pattern of §5.4 is spelled `run (handle c { … }) s₀`: `run` takes the function the handler produces, and needs the computation's row to be empty. The row-polymorphic `{r} (a ⊗ s)` result has no bootstrap spelling yet.
 
 ---
 
@@ -582,7 +591,7 @@ Between computation types, a smaller effect row is included in a larger one:
 {E₁, ..., Eₙ} ⊆ {E₁, ..., Eₙ, Eₙ₊₁, ..., Eₘ | r}    for all r
 ```
 
-The checker realises this by row unification: an open row's tail absorbs the extra effects. There is no rule from a plain type `τ` to a computation type `{R} τ`. At run time a computation is a CPS value and a plain value is not, so treating one as the other would be unsound. A value enters a computation through `pure : a → {r} a`, and a computation gives up its value through `run : {} a → a` or through `handle`.
+The checker realises this by row unification: an open row's tail absorbs the extra effects, and each use of a name whose type ends in a closed row `{E} τ` sees the open row `{E | ρ} τ`. Rows in argument positions are not opened: a function that takes a `{} τ` argument may `run` it. There is no rule from a plain type `τ` to a computation type `{R} τ`. At run time a computation is a CPS value and a plain value is not, so treating one as the other would be unsound. A value enters a computation through `pure : a → {r} a`, and a computation gives up its value through `run : {} a → a`, or to the rest of a do-chain (`x ← c in …`). A `handle` removes effects from the row but is still a computation: `run (handle c { … })` takes the value.
 
 ```gallowglass
 let pure_add : Nat → Nat → Nat
@@ -1007,6 +1016,8 @@ For shallow handling (`once`), the continuation type changes:
 ```
     k_i : B_i → {E, R} β    -- effect E remains in the row
 ```
+
+The bootstrap type checker uses the rule in §5.5 instead (issue #124).
 
 ### 13.7 Match (with Exhaustiveness)
 

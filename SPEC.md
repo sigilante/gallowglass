@@ -189,13 +189,13 @@ eff Exn e {
 -- Function with effects
 let transfer : Account → Account → Nat → {State Bank, Exn InsufficientFunds} Unit
 
--- Pure function (no row annotation needed; {} also valid)
+-- Pure function (no row annotation)
 let add : Nat → Nat → Nat
 ```
 
 **Effect rules:**
-- Absence of effect annotation means pure (`{}`)
-- `{}` may be written explicitly as a documentation signal
+- Absence of effect annotation means a pure, plain value
+- `{} τ` is a computation that performs no effects, a different type from `τ`: `pure v` makes one and `run` takes its value (spec/05-type-system.md §4.2)
 - `Abort` is NEVER in an effect row — it is unhandleable
 - `External` marks VM boundary crossings — required in any function calling `external mod` operations
 - Row variable `| r` means "plus whatever effects the caller operates in"
@@ -217,6 +217,7 @@ let run_state : ∀ s a. s → {State s | r} a → {r} (a ⊗ s)
 - `| return x →` handles the pure return value
 - `| op_name args k →` handles an operation; `k` is the explicit resume continuation
 - `once` modifier: `| once op_name args k →` for shallow (single-shot) handling
+- The bootstrap compiler spells the state-passing pattern `run (handle c { … }) s₀`, and has no spelling yet for its row-polymorphic result (spec/05-type-system.md §5.5)
 
 ### 3.6 Contracts
 

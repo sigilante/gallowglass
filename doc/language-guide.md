@@ -324,8 +324,9 @@ let pure_fn : Nat -> Nat = λ n -> add n 1
 ```
 
 Effect rows are sets of effects with an optional row variable `r` for
-polymorphism. `{}` (empty row) means pure. Absence of an effect annotation
-also means pure.
+polymorphism. Absence of an effect annotation means a pure, plain value.
+`{} Nat` is a computation that performs no effects: a different type from
+`Nat`, which `pure` produces and `run` consumes.
 
 ### Key Invariant
 
