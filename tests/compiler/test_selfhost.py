@@ -13,9 +13,10 @@ Two paths:
   Path B  (harness-level, always runs):
     Python bootstrap → compile Compiler.gls → compiled dict of PLAN values
     plan2pv bridge  → convert each PLAN value to GLS PlanVal ADT
-    GLS emit_program (BPLAN jets) → Plan Assembler bytes
-    Assertion: output is valid bytes starting with "(#bind ", length > 0,
-               contains expected binding count.
+    GLS emit_program (run as GLS code) → Plan Assembler bytes
+    Assertions: output starts with "@boot\n(#bind ", has one bind per
+               definition, and equals bootstrap/emit_pla.py's emit_top for
+               each binding with dedup off (_python_reference).
 
   Path A  (planvm-gated):
     Python bootstrap → emit Compiler.main seed
@@ -33,7 +34,8 @@ Running GLS `main` via BPLAN (bevaluate) on the full Compiler.gls source
 causes RecursionError even at limit 200,000 — the full lex→parse→resolve→
 compile→emit pipeline exceeds Python's stack depth.  Path B bypasses this
 by reusing the Python bootstrap's compiled output and only calling GLS
-`emit_program` (a shallow call that succeeds via BPLAN jets).
+`emit_program`, run as GLS code (the jetted helpers are bytes and
+arithmetic primitives, not the emitter).
 
 Path B is the definitive harness-level M8.8 gate.  Path A (planvm functional)
 is the definitive end-to-end gate and will be activated once cog wrapping
@@ -47,6 +49,15 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.plan import A, P, L, N, is_nat, is_app, is_pin, is_law, evaluate
+
+# The legacy evaluator recurses on every App and cannot run the GLS emitter
+# on a whole binding (RecursionError even on a one-binding program); the
+# small emit_pval / emit_body_val cases still run there.  These tests used
+# to pass on legacy only because stale emit jets short-circuited the emitter.
+from dev.harness import eval as _harness_eval
+_SKIP_LEGACY = unittest.skipIf(
+    _harness_eval._BACKEND_NAME == "legacy",
+    "legacy evaluator cannot run the GLS emitter (RecursionError)")
 from dev.harness.eval import bevaluate
 
 MODULE = 'Compiler'
@@ -199,13 +210,18 @@ def run_path_b(bc, compiled):
     using GLS emit_program.
 
     Algorithm:
-      1. Forward-iterate compiled dict (Python insertion order = source order).
-      2. Cons-prepend each (name_nat, pval) pair onto a GLS list.
-         Cons-prepend mirrors cg_pass3's behaviour: source-order forward
-         iteration + Cons-prepend produces a list in reverse-source order,
-         which foldl emits back in source order.
-      3. Call bevaluate(A(emit_program, lst)) with BPLAN jets.
-      4. Return decoded bytes.
+      1. Iterate the compiled dict (insertion order = source order)
+         backwards, Cons-prepending each (name_nat, pval) pair, so the
+         GLS list is in source order.
+      2. Call bevaluate(A(emit_program, lst)).  emit_program folds left,
+         appending one (#bind ...) per element, so the output is in list
+         order = source order, as bootstrap.emit_pla.emit_program's is.
+      3. Return decoded bytes.
+
+    plan2pv makes no PNamed references, so a value that refers to another
+    top-level binding is written inline, where emit_pla would write that
+    binding's symbol.  The Python reference to compare with is therefore
+    emit_pla with its binding dedup off (see _python_reference).
 
     NOTE: pv is pre-evaluated as a performance optimisation (avoids repeated
     evaluation if the same value appears multiple times).  _bmatch now forces
@@ -215,7 +231,7 @@ def run_path_b(bc, compiled):
     nil_val = bevaluate(bc['Compiler.Nil'])
     lst = nil_val
     cache = {}
-    for fq_name, plan_val in compiled.items():
+    for fq_name, plan_val in reversed(list(compiled.items())):
         nn = int.from_bytes(fq_name.encode('ascii'), 'little')
         pv = bevaluate(plan2pv(plan_val, bc, cache))   # pre-evaluate for performance
         pair = A(A(bc['Compiler.MkPair'], nn), pv)
@@ -229,6 +245,43 @@ def run_path_b(bc, compiled):
         sys.setrecursionlimit(old)
 
     return gls_bytes_decode(result)
+
+
+def _compile_for_plan_asm(resolved, module):
+    """compile_program under the Reaver target: these inputs feed the Plan
+    Assembler emitters (GLS emit_program and bootstrap.emit_pla), which print
+    Reaver's PLAN only, whatever GALLOWGLASS_BACKEND selects."""
+    from bootstrap import target as _target
+    from bootstrap.codegen import compile_program
+    with _target.using(_target.REAVER):
+        return compile_program(resolved, module)
+
+
+def _python_reference(compiled):
+    """What run_path_b should produce: bootstrap.emit_pla's format, one
+    (#bind Sym expr) per binding in source order after the @boot line,
+    with each value written in full (emit_pla's binding dedup off, since
+    plan2pv makes no PNamed references)."""
+    from bootstrap.emit_pla import _fq_to_symbol, emit_top
+    lines = [f'(#bind {_fq_to_symbol(fq)} {emit_top(v)})\n'
+             for fq, v in compiled.items()]
+    return ('@boot\n' + ''.join(lines)).encode('utf-8')
+
+
+def _bind_needle(fq):
+    """The start of fq's (#bind ...) line in Plan Assembler output."""
+    from bootstrap.emit_pla import _fq_to_symbol
+    return b'(#bind ' + _fq_to_symbol(fq).encode('ascii') + b' '
+
+
+def _non_bind_top_lines(output):
+    """Unindented non-empty lines other than the @boot header and
+    (#bind ...) forms."""
+    lines = output.split(b'\n')
+    if lines and lines[0] == b'@boot':
+        lines = lines[1:]
+    return [ln for ln in lines
+            if ln and not ln.startswith(b' ') and not ln.startswith(b'(#bind ')]
 
 
 # ---------------------------------------------------------------------------
@@ -361,10 +414,12 @@ class TestSelfhostBytesJets(unittest.TestCase):
     """The harness jets for ``Compiler.bytes_*`` agree with the GLS code
     when their ``MkPair len content`` arguments are not yet evaluated.
 
-    On the Marduk backend the legacy jets read such an argument as length
-    0 and content 0, so ``Reaver.`` ++ ``BPLAN`` gave ``BPLAN`` and the
-    self-host registered ``external mod Reaver.BPLAN`` items as
-    ``BPLAN.*``.
+    On the Marduk backend the jet wrapper used to force arguments only to
+    WHNF, so these jets read such an argument as length 0 and content 0:
+    ``Reaver.`` ++ ``BPLAN`` gave ``BPLAN``, and the self-host registered
+    ``external mod Reaver.BPLAN`` items as ``BPLAN.*``.  Regression tests
+    for ``dev/harness/marduk.py``'s ``_wrap_legacy_jet`` forcing to normal
+    form.
     """
 
     @classmethod
@@ -411,6 +466,7 @@ class TestSelfhostBytesJets(unittest.TestCase):
         self.assertEqual(self._nat(name), self._name('Reaver.BPLAN'))
 
 
+@_SKIP_LEGACY
 class TestSelfhostEmitProgram(unittest.TestCase):
     """
     M8.8 Path B: Python bootstrap output → GLS emit_program → Plan Assembler.
@@ -439,7 +495,7 @@ class TestSelfhostEmitProgram(unittest.TestCase):
         from bootstrap.codegen import compile_program
         prog = parse(lex(_CURATED_GLS, '<curated>'), '<curated>')
         resolved, _ = resolve(prog, _CURATED_MODULE, {}, '<curated>')
-        cls.compiled = compile_program(resolved, _CURATED_MODULE)
+        cls.compiled = _compile_for_plan_asm(resolved, _CURATED_MODULE)
         cls.bc = compile_module_bplan()
         cls.output = run_path_b(cls.bc, cls.compiled)
 
@@ -458,11 +514,15 @@ class TestSelfhostEmitProgram(unittest.TestCase):
             'emit_program produced empty output')
 
     def test_output_starts_with_bind(self):
-        """Output starts with (#bind ""."""
+        """Output is the @boot line, then a (#bind form."""
         self.assertTrue(
-            self.output.startswith(b'(#bind "'),
-            f'Output does not start with (#bind ": {self.output[:40]!r}'
+            self.output.startswith(b'@boot\n(#bind '),
+            f'Output does not start with @boot then (#bind: {self.output[:40]!r}'
         )
+
+    def test_output_matches_python_emitter(self):
+        """Byte-identical to bootstrap.emit_pla (dedup off) on the same input."""
+        self.assertEqual(self.output, _python_reference(self.compiled))
 
     def test_output_ends_with_newline(self):
         """Output ends with a newline (last bind form)."""
@@ -480,23 +540,14 @@ class TestSelfhostEmitProgram(unittest.TestCase):
 
     def test_output_contains_main_binding(self):
         """Output contains a (#bind for Test.main (the curated module entry point)."""
-        main_nat = int.from_bytes(
-            f'{_CURATED_MODULE}.main'.encode('ascii'), 'little')
-        main_decimal = str(main_nat).encode('ascii')
-        needle = b'(#bind "' + main_decimal + b'"'
+        needle = _bind_needle(f'{_CURATED_MODULE}.main')
         self.assertIn(needle, self.output,
-            f'{_CURATED_MODULE}.main binding (decimal {main_nat}) not found in output')
+            f'{_CURATED_MODULE}.main binding {needle!r} not found in output')
 
     def test_output_top_level_lines_are_bind_forms(self):
-        """Every top-level (#-prefixed) line in the output is a (#bind ...) form.
-
-        Law bodies use multi-line formatting: the closing )) appears on
-        indented continuation lines.  Only unindented non-empty lines
-        must start with (#bind ".
-        """
-        lines = self.output.split(b'\n')
-        bad = [ln for ln in lines
-               if ln and not ln.startswith(b' ') and not ln.startswith(b'(#bind ')]
+        """After the @boot header, every unindented non-empty line is a
+        (#bind ...) form."""
+        bad = _non_bind_top_lines(self.output)
         self.assertEqual(bad, [],
             f'Non-bind top-level lines found: {bad[:3]!r}')
 
@@ -520,15 +571,15 @@ class TestSelfhostEmitProgram(unittest.TestCase):
         src = 'let answer : Nat = 42\nlet double : Nat\n  = answer\n'
         prog = parse(lex(src, '<snippet>'), '<snippet>')
         resolved, _ = resolve(prog, 'Test', {}, '<snippet>')
-        snippet_compiled = compile_program(resolved, 'Test')
+        snippet_compiled = _compile_for_plan_asm(resolved, 'Test')
 
         bc = self.bc
         output = run_path_b(bc, snippet_compiled)
         self.assertIsNotNone(output, 'Path B snippet produced None')
         self.assertEqual(output.count(b'(#bind '), 2,
             f'Expected 2 bind forms for 2-def snippet, got: {output!r}')
-        self.assertTrue(output.startswith(b'(#bind "'),
-            f'Snippet output does not start with (#bind ": {output!r}')
+        self.assertEqual(output,
+            b'@boot\n(#bind Test_answer 42)\n(#bind Test_double 42)\n')
 
 
 # ---------------------------------------------------------------------------
@@ -564,22 +615,24 @@ let tree_tag : Tree → Nat
 """
 _MIXED_MODULE = 'Test'
 
-# Module-level cache for the mixed-arity compiled dict.
-_MIXED_COMPILED = None
+# Module-level cache for the mixed-arity compiled dicts, by purpose.
+_MIXED_COMPILED: dict = {}
 
 
-def compile_mixed():
-    global _MIXED_COMPILED
-    if _MIXED_COMPILED is not None:
-        return _MIXED_COMPILED
-    from bootstrap.lexer import lex
-    from bootstrap.parser import parse
-    from bootstrap.scope import resolve
-    from bootstrap.codegen import compile_program
-    prog = parse(lex(_MIXED_GLS, '<mixed>'), '<mixed>')
-    resolved, _ = resolve(prog, _MIXED_MODULE, {}, '<mixed>')
-    _MIXED_COMPILED = compile_program(resolved, _MIXED_MODULE)
-    return _MIXED_COMPILED
+def compile_mixed(for_plan_asm: bool = False):
+    """The mixed-arity module, compiled for the current target (to evaluate),
+    or for Reaver (``for_plan_asm``, to emit Plan Assembler)."""
+    if for_plan_asm not in _MIXED_COMPILED:
+        from bootstrap.lexer import lex
+        from bootstrap.parser import parse
+        from bootstrap.scope import resolve
+        from bootstrap.codegen import compile_program
+        prog = parse(lex(_MIXED_GLS, '<mixed>'), '<mixed>')
+        resolved, _ = resolve(prog, _MIXED_MODULE, {}, '<mixed>')
+        _MIXED_COMPILED[for_plan_asm] = (
+            _compile_for_plan_asm(resolved, _MIXED_MODULE) if for_plan_asm
+            else compile_program(resolved, _MIXED_MODULE))
+    return _MIXED_COMPILED[for_plan_asm]
 
 
 class TestMixedArityBehavioral(unittest.TestCase):
@@ -645,6 +698,7 @@ class TestMixedArityBehavioral(unittest.TestCase):
         self.assertEqual(self._call('tree_tag', self._make('Wrap', 0)), 2)
 
 
+@_SKIP_LEGACY
 class TestMixedArityEmit(unittest.TestCase):
     """
     Path B for the mixed-arity module: GLS emit_program serializes the
@@ -657,7 +711,7 @@ class TestMixedArityEmit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.compiled = compile_mixed()
+        cls.compiled = compile_mixed(for_plan_asm=True)
         cls.bc = compile_module_bplan()
         cls.output = run_path_b(cls.bc, cls.compiled)
 
@@ -679,23 +733,20 @@ class TestMixedArityEmit(unittest.TestCase):
 
     def test_output_has_tree_val(self):
         """Output contains a (#bind for Test.tree_val."""
-        nn = int.from_bytes(f'{_MIXED_MODULE}.tree_val'.encode('ascii'), 'little')
-        needle = b'(#bind "' + str(nn).encode('ascii') + b'"'
+        needle = _bind_needle(f'{_MIXED_MODULE}.tree_val')
         self.assertIn(needle, self.output,
             f'{_MIXED_MODULE}.tree_val binding not found in output')
 
     def test_output_has_tree_tag(self):
         """Output contains a (#bind for Test.tree_tag."""
-        nn = int.from_bytes(f'{_MIXED_MODULE}.tree_tag'.encode('ascii'), 'little')
-        needle = b'(#bind "' + str(nn).encode('ascii') + b'"'
+        needle = _bind_needle(f'{_MIXED_MODULE}.tree_tag')
         self.assertIn(needle, self.output,
             f'{_MIXED_MODULE}.tree_tag binding not found in output')
 
     def test_output_top_level_lines_are_bind_forms(self):
-        """Every non-indented non-empty line is a (#bind ...) form."""
-        lines = self.output.split(b'\n')
-        bad = [ln for ln in lines
-               if ln and not ln.startswith(b' ') and not ln.startswith(b'(#bind ')]
+        """After the @boot header, every non-indented non-empty line is a
+        (#bind ...) form."""
+        bad = _non_bind_top_lines(self.output)
         self.assertEqual(bad, [],
             f'Non-bind top-level lines: {bad[:3]!r}')
 
@@ -705,16 +756,17 @@ class TestMixedArityEmit(unittest.TestCase):
 # ---------------------------------------------------------------------------
 #
 # With Path A skipped pending Phase G, byte-identity is the only correctness
-# criterion for self-host emission — but `TestSelfhostEmitProgram` only
-# verifies structural shape (starts with `(#bind`, bind count matches).
-# Emit-layer drift would slip through.
+# criterion for self-host emission.  `TestSelfhostEmitProgram` checks shape
+# and, on the curated fixture, byte-identity with bootstrap.emit_pla; this
+# class covers all three fixtures.
 #
-# This class compares Path B output against checked-in golden files.  We use
+# This class compares Path B output with bootstrap.emit_pla (the oracle,
+# see _python_reference) and with checked-in golden files.  We use
 # three scopes:
-#   - snippet: 82 bytes, two trivial bindings.  Smallest possible drift signal.
-#   - curated: 1217 bytes, exercises PNat / PApp / PLaw / PPin via the same
+#   - snippet: 52 bytes, two trivial bindings.  Smallest possible drift signal.
+#   - curated: 1055 bytes, exercises PNat / PApp / PLaw / PPin via the same
 #              fixture TestSelfhostEmitProgram already uses.
-#   - mixed:   2903 bytes, mixed-arity (Leaf/Node/Wrap) constructor matching,
+#   - mixed:   2828 bytes, mixed-arity (Leaf/Node/Wrap) constructor matching,
 #              the codepath that hosted the F11 + AUDIT.md A1 bugs.
 #
 # Each is checked into `tests/compiler/golden/path_b_<label>.pla`.  The full
@@ -738,6 +790,7 @@ GOLDEN_DIR = os.path.join(os.path.dirname(__file__), 'golden')
 _GOLDEN_SNIPPET_GLS = 'let answer : Nat = 42\nlet double : Nat\n  = answer\n'
 
 
+@_SKIP_LEGACY
 class TestSelfhostGolden(unittest.TestCase):
     """
     Path B byte-identity gate against checked-in golden files.
@@ -756,12 +809,17 @@ class TestSelfhostGolden(unittest.TestCase):
         from bootstrap.codegen import compile_program
         prog = parse(lex(src, '<golden>'), '<golden>')
         resolved, _ = resolve(prog, module, {}, '<golden>')
-        return compile_program(resolved, module)
+        return _compile_for_plan_asm(resolved, module)
 
     def _check_golden(self, label, src, module):
-        actual = run_path_b(self.bc, self._compile(src, module))
+        compiled = self._compile(src, module)
+        actual = run_path_b(self.bc, compiled)
         self.assertIsNotNone(actual,
             f'run_path_b returned None for {label!r} — gls_bytes_decode failed')
+        # The golden is only a record; the Python emitter is the oracle.
+        # Checked first, so UPDATE_GOLDEN cannot record wrong output.
+        self.assertEqual(actual, _python_reference(compiled),
+            f'Path B output for {label!r} differs from bootstrap.emit_pla')
         path = os.path.join(GOLDEN_DIR, f'path_b_{label}.pla')
 
         if os.environ.get('UPDATE_GOLDEN'):

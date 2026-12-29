@@ -19,9 +19,7 @@ Public surface mirrors ``dev.harness.bplan``:
 
 Both jet-registration functions read the same ``_COMPILER_JETS`` and
 ``_PRELUDE_JETS`` tables ``dev.harness.bplan`` does, so the migration
-inherits jet coverage exactly; three of them (``Compiler.bytes_length``,
-``bytes_content``, ``bytes_concat``) are then replaced by Marduk-native
-versions (``_COMPILER_JETS_MARDUK``), which force the pair fields. The legacy backend stays untouched —
+inherits jet coverage exactly. The legacy backend stays untouched —
 nothing here mutates anything in ``dev/harness/{plan,bplan}.py``.
 
 The converter is recursive on the legacy Val tree. For programs of
@@ -51,6 +49,7 @@ try:
     from marduk import (
         App as _MApp, Law as _MLaw, Nat as _MNat, Pin as _MPin, Val as _MVal,
         evaluate as _m_evaluate,
+        force as _m_force,
         register_jet as _m_register_jet,
         clear_jets as _m_clear_jets,
     )
@@ -136,7 +135,7 @@ def convert(val: Any, _cache: dict[int, _MVal] | None = None) -> _MVal:
 # Jet registration
 # ---------------------------------------------------------------------------
 
-def _register_table(table: dict, compiled: dict, native: bool = False) -> None:
+def _register_table(table: dict, compiled: dict) -> None:
     """Register each ``(fq_name, (arity, fn))`` in ``table`` as a named
     content-addressed jet against the compiled Law for ``fq_name``.
 
@@ -149,8 +148,7 @@ def _register_table(table: dict, compiled: dict, native: bool = False) -> None:
     Vals not present in ``compiled`` are skipped silently (same as the
     legacy harness). ``fn`` is adapted from the legacy
     ``fn(*ints)`` convention to Marduk's ``fn(*Val)`` calling convention
-    via ``_wrap_legacy_jet``, unless ``native`` (``fn`` already takes
-    and returns Marduk Vals).
+    via ``_wrap_legacy_jet``.
     """
     for fq_name, (arity, fn) in table.items():
         legacy_val = compiled.get(fq_name)
@@ -168,8 +166,7 @@ def _register_table(table: dict, compiled: dict, native: bool = False) -> None:
         name_nat = marduk_law.name.nat
         actual_arity = marduk_law.args.nat
         body_hash = hash(repr(marduk_law.body))
-        _m_register_named_jet(name_nat, actual_arity,
-                              fn if native else _wrap_legacy_jet(fn), body_hash)
+        _m_register_named_jet(name_nat, actual_arity, _wrap_legacy_jet(fn), body_hash)
 
 
 def _wrap_legacy_jet(fn):
@@ -178,7 +175,10 @@ def _wrap_legacy_jet(fn):
     def wrapped(*marduk_args):
         unwrapped = []
         for a in marduk_args:
-            _m_evaluate(a)
+            # Normal form, not WHNF: the legacy jets read fields directly
+            # (bytes are ``MkPair len content``), so an unevaluated field
+            # would be read as 0.  These jets take finite data only.
+            _m_force(a)
             if a.type == "nat":
                 unwrapped.append(a.nat)
             elif a.type == "pin" and a.item.type == "nat":
@@ -205,50 +205,6 @@ def register_jets(compiled: dict) -> None:
     (legacy resets the registry on every call)."""
     _m_clear_jets()
     _register_table(_COMPILER_JETS, compiled)
-    _register_table(_COMPILER_JETS_MARDUK, compiled, native=True)
-
-
-# The legacy ``Compiler.bytes_*`` jets read a ``MkPair len content`` argument
-# as a harness ``A``; ``_wrap_legacy_jet`` hands them a Marduk Val, forced only
-# to its outer App, which they read as length 0 and content 0.  These
-# replacements force each field.
-def _pair_fields_m(v: _MVal) -> tuple[int, int]:
-    """``(len, content)`` of ``MkPair len content`` (``((0 len) content)``);
-    ``(0, 0)`` for anything else, as the legacy jets do."""
-    _m_evaluate(v)
-    if v.type != "app":
-        return 0, 0
-    inner = v.head
-    _m_evaluate(inner)
-    if inner.type != "app":
-        return 0, 0
-    tag = inner.head
-    _m_evaluate(tag)
-    if tag.type != "nat" or tag.nat != 0:
-        return 0, 0
-    return _force_nat_m(inner.tail), _force_nat_m(v.tail)
-
-
-def _bytes_length_jet_m(v: _MVal) -> _MVal:
-    return _MNat(_pair_fields_m(v)[0])
-
-
-def _bytes_content_jet_m(v: _MVal) -> _MVal:
-    return _MNat(_pair_fields_m(v)[1])
-
-
-def _bytes_concat_jet_m(a: _MVal, b: _MVal) -> _MVal:
-    a_len, a_content = _pair_fields_m(a)
-    b_len, b_content = _pair_fields_m(b)
-    return _MApp(_MApp(_MNat(0), _MNat(a_len + b_len)),
-                 _MNat(a_content | (b_content << (a_len * 8))))
-
-
-_COMPILER_JETS_MARDUK = {
-    "Compiler.bytes_length":  (1, _bytes_length_jet_m),
-    "Compiler.bytes_content": (1, _bytes_content_jet_m),
-    "Compiler.bytes_concat":  (2, _bytes_concat_jet_m),
-}
 
 
 # ---------------------------------------------------------------------------
