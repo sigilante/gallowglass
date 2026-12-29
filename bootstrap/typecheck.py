@@ -455,17 +455,50 @@ class TypeChecker:
                 self._row_vars(ty.tail, into)
         return into
 
-    def _instantiate_signature(self, scheme: Scheme) -> Any:
+    def _instantiate_signature(self, scheme: Scheme,
+                               rigid_types: bool = True) -> Any:
         """Instantiate a declared signature for checking its own body.
 
-        Row variables stay rigid (TBound): the body must be polymorphic in
-        them, so `Nat → {r} Nat` cannot perform an effect by letting `r`
-        absorb it.  Type variables are still instantiated as metas, as
-        before (they are not yet rigid).
+        The signature's variables stay rigid (TBound): the body must be
+        polymorphic in them.  So `Nat → {r} Nat` cannot perform an effect
+        by letting `r` absorb it, and `Nat → a` cannot return a
+        computation (or a Text) by letting `a` absorb it.  An instance
+        method is checked with rigid_types=False: its class parameter must
+        become the instance's type, so only its row variables stay rigid.
+
+        A constrained signature keeps its type variables flexible too: a
+        class method that shares its name with a top-level function (the
+        `class Add a { add }` beside `let add : Nat → …` pattern) resolves
+        to that function's type, so a rigid variable would reject the
+        prelude's own idiom.  Its row variables stay rigid.
         """
+        if rigid_types and not scheme.constraints:
+            return scheme.body
         rigid = self._row_vars(scheme.body, set())
         sub = {v: self.fresh() for v in scheme.vars if v not in rigid}
         return self._replace_bounds(scheme.body, sub)
+
+    def _bound_names(self, ty: Any, into: set) -> set:
+        """Names of every TBound in a type."""
+        ty = self.deref(ty)
+        if isinstance(ty, TBound):
+            into.add(ty.name)
+        elif isinstance(ty, TArr):
+            self._bound_names(ty.dom, into); self._bound_names(ty.cod, into)
+        elif isinstance(ty, TApp):
+            self._bound_names(ty.fun, into); self._bound_names(ty.arg, into)
+        elif isinstance(ty, TTup):
+            for e in ty.elems:
+                self._bound_names(e, into)
+        elif isinstance(ty, TComp):
+            self._bound_names(ty.row, into); self._bound_names(ty.ty, into)
+        elif isinstance(ty, TRow):
+            for args in ty.effects.values():
+                for a in args:
+                    self._bound_names(a, into)
+            if ty.tail is not None:
+                self._bound_names(ty.tail, into)
+        return into
 
     def unify(self, t1: Any, t2: Any, loc: Loc) -> None:
         t1 = self.deref(t1)
@@ -885,6 +918,10 @@ class TypeChecker:
         if isinstance(ty, TyForall):
             explicit_vars = list(ty.vars)
             inner_ty = ty.body
+            # `∀ a. C a => τ` parses as a forall around the constraint.
+            if isinstance(inner_ty, TyConstrained):
+                ast_constraints = list(inner_ty.constraints)
+                inner_ty = inner_ty.ty
         elif isinstance(ty, TyConstrained):
             # Peel off constraint wrapper, preserving constraints
             ast_constraints = list(ty.constraints)
@@ -1688,7 +1725,7 @@ class TypeChecker:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
             if decl.type_ann is None:
                 sch = self._generalize({}, fq_to_mono[fq])
-                extra = sorted(self._row_vars(sch.body, set()) - set(sch.vars))
+                extra = sorted(self._bound_names(sch.body, set()) - set(sch.vars))
                 self.type_env[fq] = Scheme(sch.vars + extra, sch.body)
 
     def _check_decls(self, decls: list[Any], prefix: str) -> None:
@@ -1736,7 +1773,8 @@ class TypeChecker:
             # Check method body type-checks
             method_scheme = methods.get(member.name)
             if method_scheme is not None:
-                expected_mono = self._instantiate_signature(method_scheme)
+                expected_mono = self._instantiate_signature(
+                    method_scheme, rigid_types=False)
                 body_ty = self._infer_against(member.body, expected_mono)
                 self.unify(expected_mono, body_ty, decl.loc)
                 self._discharge_rigid_opens(decl.loc)

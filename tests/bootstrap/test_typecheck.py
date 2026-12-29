@@ -1157,7 +1157,21 @@ def test_113_once_arm_that_drops_its_continuation_discharges():
     assert 'Test.aa' in pipeline(_KNOW + src)
 
 
-@pytest.mark.xfail(strict=True, reason=(
+def test_113_signature_type_variable_is_rigid():
+    # `a` is chosen by the caller, so the body cannot return a
+    # computation (or a Nat) for it.
+    check_error(_KNOW + 'let bad : Nat → a = λ nn → read nn\n', 'cannot unify')
+    check_error('let bad : Nat → a = λ nn → nn\n', "cannot unify 'a' with 'Nat'")
+    assert 'Test.idf' in pipeline('let idf : a → a = λ xx → xx\n')
+
+
+def test_113_constraint_after_forall_is_kept():
+    src = ('class Eqq a {\n  eqq : a → a → Bool\n}\n'
+           'let same : ∀ a. Eqq a => a → a → Bool = λ xx yy → eqq xx yy\n')
+    assert ty_of(src, 'same').constraints
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     'codegen: a deep resume from an arm whose op tag is > 0 reinstalls the '
     'handler through N(0) inside a lifted tag-chain law, so the next '
     'operation gets stuck (bootstrap/codegen.py _compile_dispatch_fn)'))

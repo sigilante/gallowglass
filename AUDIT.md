@@ -563,8 +563,11 @@ so future sessions can pick up where the current one stopped.)
       with a plain type; a do-bind unions the rows of both sides; `pure`
       and `run` are typed; `handle` discharges an effect only when every
       operation of it has a deep arm, and keeps the rest (it used to drop
-      them all); a signature's row variables are rigid; a closed row
-      widens at each use (spec/05 §7.1). The gate test is no
+      them all); the row and type variables of an unconstrained
+      signature are rigid; a closed row widens at each use (spec/05
+      §7.1). Still flexible: type variables under a typeclass
+      constraint. `bootstrap/build.py` still compiles a module that
+      fails to type-check. The gate test is no
       longer an xfail; `test_113_*` cover the rest. Value-to-computation
       subsumption is gone from spec/05 §3.4 and §7.1. Still open: B5
       (`Abort`, `External`).*
