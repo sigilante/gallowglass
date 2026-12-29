@@ -80,12 +80,14 @@ _KNOWN = {
     'let ff = λ b → handle comp {\n  | return rr → rr\n  | yield_val vv kk → kk b\n}\n'
     'let main = ff 1':
         "self-host handler arms lose captured parameters",
-    # Typeclass method law names and dictionary pinning differ.
+    # Typeclass method law names and dictionary pinning differ.  With
+    # parameter arguments the self-host passes slot 0 as the dictionary,
+    # a silent miscompile (issue #123).
     'class MyEq a {\n  my_eq : a → a → Nat\n}\n'
     'instance MyEq Nat {\n  my_eq = λ a b → 1\n}\n'
     'let same : ∀ a. MyEq a => a → a → Nat\n  = λ x y → my_eq x y\n'
     'let apply_it = λ n → same 1 2':
-        "self-host instance methods differ from Python's",
+        "self-host instance methods differ from Python's (#123)",
 }
 
 FIXTURES = _g3_sources() + [
