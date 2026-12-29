@@ -249,10 +249,13 @@ Validation runs in two paths:
 
 - **BPLAN harness** (active): the Python bootstrap compiles `Compiler.gls`,
   the `plan2pv` bridge converts each PLAN value to a GLS `PlanVal` ADT value,
-  and GLS `emit_program` (BPLAN jets) processes the list to Plan Assembler
-  bytes. Assertions verify the output is non-empty, starts with `(#bind "`,
-  has the correct bind count (one per definition), contains the
-  `Compiler.main` binding, and that all lines are bind forms.
+  and GLS `emit_program`, run as GLS code, processes the list to Plan
+  Assembler bytes. Assertions verify the output starts with `@boot` and
+  then `(#bind `, has the correct bind count (one per definition), contains
+  the `Compiler.main` binding, and equals `bootstrap/emit_pla.py`'s output
+  for each binding with dedup off. Cross-binding symbols (`PNamed`), which
+  only dedup produces, are covered by unit tests in
+  `tests/compiler/test_emit.py`.
 - **RPLAN self-host on Reaver** (forward work, see `ROADMAP.md`): runs the
   compiled compiler under Reaver on its own source and asserts byte-identical
   output vs the BPLAN harness. This closes the self-hosting gate end-to-end.
