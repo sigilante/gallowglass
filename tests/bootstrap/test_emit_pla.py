@@ -133,6 +133,29 @@ def test_alias_first_wins_for_forward_safety():
     )
 
 
+
+@pytest.mark.parametrize('body', [
+    'λ x y → let z = kk y x in kk z x',   # a let table, its binding shared
+    'λ x y → kk x y',                      # a flat two-argument call
+    'λ x y → kk (kk x y) x',               # a shared argument
+])
+def test_plan_v1_bodies_are_refused(body):
+    """The emitter prints Reaver PLAN only.  A body codegen spelled for PLAN
+    v1 (bootstrap/target_v1.py) must raise, not print a different program."""
+    from bootstrap import target
+    from bootstrap.target_v1 import V1
+    src = f'let kk = λ a b → a\nlet ff = {body}\n'
+    prog = parse(lex(src, '<test>'), '<test>')
+    resolved, _ = resolve(prog, 'Demo', {}, '<test>')
+    with target.using(V1):
+        compiled = compile_program(resolved, 'Demo')
+    with pytest.raises(ValueError, match='not a Reaver body form'):
+        emit_program(compiled, prelude='')
+    with target.using(target.REAVER):
+        reaver = compile_program(resolved, 'Demo')
+    assert '(#bind Demo_ff' in emit_program(reaver, prelude='')
+
+
 if __name__ == '__main__':
     import pytest
     sys.exit(pytest.main([__file__, '-v']))

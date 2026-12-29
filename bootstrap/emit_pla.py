@@ -183,6 +183,18 @@ def _emit_body(v: Any, depth: int) -> str:
             if is_nat(x):
                 return str(int(x))
             return emit_top(x)
+        # A spine headed by 0 or 1 that is not one of the shapes above is
+        # a body form of another dialect: a PLAN v1 call `(0 f x y ..)`,
+        # let table `(1 d .. r)` or shared argument `(1 x)`
+        # (bootstrap/target_v1.py).  Reaver codegen never builds one, and
+        # printing it as a literal spine would change its meaning, so refuse.
+        head = f
+        while is_app(head):
+            head = head.fun
+        if is_nat(head) and int(head) in (0, 1):
+            raise ValueError(
+                '_emit_body: not a Reaver body form (PLAN v1 output?); '
+                'the Plan Assembler emitter prints Reaver PLAN only')
         # Fallback: a raw App that isn't in body-apply form. kal returns
         # this as-is at runtime; emit as a literal app spine.
         return f'({_emit_body(f, depth)} {_emit_body(x, depth)})'
