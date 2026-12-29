@@ -75,7 +75,7 @@ _KNOWN = {
     'let tup = (3, 4, 5)\nlet fget = λ x → tup\nlet main = fget 0':
         "self-host has no tuple literals",
     # A handler arm using a parameter of the enclosing lambda: Python
-    # captures it; the self-host compiles it as 0 (AUDIT.md D11).
+    # captures it; the self-host compiles it as 0 (issue #122, AUDIT.md D11).
     _EFF2 + 'let comp = xx ← yield_val 10 in yield_val xx\n'
     'let ff = λ b → handle comp {\n  | return rr → rr\n  | yield_val vv kk → kk b\n}\n'
     'let main = ff 1':

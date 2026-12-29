@@ -465,3 +465,4 @@ goes. Stages:
 - 2026-12-29: stage D on `port/v1-selfhost`: the self-host spells v1 bodies; tree gate 105 passed, 2 xfailed, on Marduk and v1. Default suite 1575 passed (before the dist refresh, only the 2 seed checks failed); v1 suite the 12 #115 failures plus those 2.
 - 2026-12-29: PR #119 (Marduk bytes jets, from master) and issue #120 (bootstrap unmatched-unary miscompile) opened. No v1 runtime yet (Neoreaver), so whole-compiler v1 checks wait for it or a faster harness.
 - 2026-12-29: stage D reviews (Elf, Dwarf, Angel, Smith) applied; see the stage D notes. The CEnv flag ruled out in the kill tests was the flag alone; the design carries the dialect in CEnv and as an argument where no env exists.
+- 2026-12-29: draft PR #121 (stage D, stacked on #117); #119 updated (marduk.py docstring); issue #122 (self-host handler arms lose outer parameters).
