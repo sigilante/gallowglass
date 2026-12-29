@@ -22,11 +22,10 @@ from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import resolve
 from bootstrap.codegen import compile_program
-from dev.harness.plan import P, L, A, N, is_law, is_nat, evaluate, apply
+from dev.harness.plan import P, L, A, N, is_law, is_nat
+from dev.harness.eval import bevaluate as evaluate, apply
 import pytest
 
-# Hands codegen output to Reaver-only code; see tests/conftest.py.
-pytestmark = pytest.mark.reaver_only
 
 
 # ---------------------------------------------------------------------------

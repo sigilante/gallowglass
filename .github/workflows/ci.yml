@@ -105,6 +105,12 @@ jobs:
           tests/compiler/test_scope.py tests/compiler/test_m12_effects.py
           tests/compiler/test_m15.py tests/compiler/test_emit.py
           tests/compiler/test_selfhost.py tests/demos/test_csv_table.py
+          tests/bootstrap/test_codegen.py tests/bootstrap/test_coverage_gaps.py
+          tests/bootstrap/test_modules.py tests/bootstrap/test_programs.py
+          tests/bootstrap/test_typeclasses.py tests/bootstrap/test_m20_syntax.py
+          tests/compiler/test_lexer.py tests/compiler/test_driver.py
+          tests/demos/test_calculator.py tests/demos/test_prelude_use.py
+          tests/prelude/test_core_combinators.py tests/prelude/test_core_nat.py
           --deselect tests/compiler/test_emit.py::TestEmitBindAndProgram::test_emit_bind_correctness
           --deselect tests/compiler/test_emit.py::TestEmitBindAndProgram::test_emit_program_correctness
           --deselect tests/compiler/test_selfhost.py::TestMixedArityEmit::test_output_has_tree_tag

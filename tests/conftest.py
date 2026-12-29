@@ -16,7 +16,10 @@ target whatever the backend.  Under ``GALLOWGLASS_BACKEND=v1`` it therefore
 tests Reaver, not v1 (as every such test did before codegen could spell v1);
 porting it to ``dev.harness.eval.bevaluate``/``apply`` makes it a v1 test.
 Everything under ``tests/reaver/`` is treated the same way: it emits Plan
-Assembler (``emit_pla``) for the Reaver runtime.
+Assembler (``emit_pla``) for the Reaver runtime.  Today the marked module is
+``tests/bootstrap/test_emit_pla.py``; single tests that need the Reaver form
+(the legacy seed round trips in ``test_codegen.py``, for instance) compile
+under ``bootstrap.target.using(target.REAVER)`` at the site.
 
 What runs on v1 under ``GALLOWGLASS_BACKEND=v1``: the modules that evaluate
 through ``dev.harness.eval`` (CI's ``plan-v1-shadow`` file list, and the rest

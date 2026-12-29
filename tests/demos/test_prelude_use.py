@@ -16,11 +16,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from bootstrap.build import build_with_prelude
-from dev.harness.plan import evaluate, apply
+from dev.harness.eval import bevaluate as evaluate, apply
 import pytest
 
-# Hands codegen output to Reaver-only code; see tests/conftest.py.
-pytestmark = pytest.mark.reaver_only
 
 
 class TestDemoUsesPrelude(unittest.TestCase):

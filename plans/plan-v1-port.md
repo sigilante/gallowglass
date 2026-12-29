@@ -318,6 +318,14 @@ goes. Stages:
     - `reaver_only` keeps 335 tests off v1; with `evaluate`/`apply`
       routed through the backend, 328 of them pass on v1. Port them and
       narrow the marker to the few that need the Reaver form.
+      *(Done 2026-12-29: 10 of the 11 modules evaluate through the
+      backend and run v1 under `GALLOWGLASS_BACKEND=v1`; all 331 tests
+      pass on legacy, Marduk and v1. Still Reaver: `test_emit_pla`
+      (module), the legacy-seed round trips and the `(1 rhs body)` shape
+      test in `test_codegen` (compiled under the Reaver target at the
+      site), and the plain evaluator's depth-guard test. The shadow job
+      runs the 10 modules plus `test_m20_syntax` and `test_driver`: 767
+      passed, 12 deselected.)*
     - The `Core.List` jet-parity tests compare unjetted with unjetted on
       v1 (`dev/harness/v1.py` skips `Core.List.*` jets).
     - `test_tutorials.py` evaluates but is not in the shadow list.
@@ -365,3 +373,4 @@ goes. Stages:
 - 2026-12-25: stage C part 1 (Reader in emit_v1, Lowerer to tests, v1 default target in the harness).
 - 2026-12-29: stage C part 2 (v1 PinIds and pin store, backend-neutral prelude tests, reaver_only marker).
 - 2026-12-29: stage C review fixes (Dwarf, Smith, Angel): checked pin store, save_all, shadow job deselects the #115 tests, docs; default 1469 passed, v1 1457 passed + the 12 known.
+- 2026-12-29: reaver_only narrowed to test_emit_pla; 10 modules ported to the backend. Legacy backend, full suite: 2 failures in test_m12_effects (self-call through an effect), the same on master a6a7f48; CI does not run legacy.

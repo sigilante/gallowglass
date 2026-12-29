@@ -16,11 +16,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, evaluate
+from dev.harness.plan import A
+from dev.harness.eval import bevaluate as evaluate
 import pytest
 
-# Hands codegen output to Reaver-only code; see tests/conftest.py.
-pytestmark = pytest.mark.reaver_only
 
 SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..', 'demos', 'calculator.gls')
 MODULE = 'Calculator'
