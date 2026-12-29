@@ -387,9 +387,11 @@ goes. Stages:
       fixed in the bootstrap.
   - `compiler/dist` regenerated (Python emit of the new source). Phase H
     on Reaver has not been run on it locally.
-  - Open: no v1 check of the whole compiler (the self-host on
-    `Compiler.gls` under the harness takes over 50 min; on Reaver, the
-    v1 trees have no Plan Assembler text). The 12 #115 failures remain
+  - Open: no v1 check of the whole compiler. The self-host on
+    `Compiler.gls` under the harness takes over 50 min, and there is no
+    v1 runtime to run it on (Neoreaver does not exist yet, per Neal,
+    2026-12-29); Reaver runs only the Reaver dialect. Until then,
+    marduk.v1 under the harness is the only v1 evaluator. The 12 #115 failures remain
     under `GALLOWGLASS_BACKEND=v1`.
 
 ## Not yet covered
@@ -416,3 +418,4 @@ goes. Stages:
 - 2026-12-29: reaver_only narrowed to test_emit_pla; 10 modules ported to the backend. Legacy backend, full suite: 2 failures in test_m12_effects (self-call through an effect), the same on master a6a7f48; CI does not run legacy.
 - 2026-12-29: stage D kill tests. On 9 G3-style fixtures, the trees from GLS compile_program, run under the Python harness, equal the trees from Python compile_program on both the marduk and v1 backends (~0.1–0.2 s each; the negative control is unequal). The same check on all of Compiler.gls did not finish in 50 min under the harness, so whole-compiler checks stay on Reaver for now. Ruled out a CEnv dialect flag: 23 of the 39 GLS functions that build bodies have no CEnv in scope.
 - 2026-12-29: stage D on `port/v1-selfhost`: the self-host spells v1 bodies; tree gate 105 passed, 2 xfailed, on Marduk and v1. Default suite 1575 passed (before the dist refresh, only the 2 seed checks failed); v1 suite the 12 #115 failures plus those 2.
+- 2026-12-29: PR #119 (Marduk bytes jets, from master) and issue #120 (bootstrap unmatched-unary miscompile) opened. No v1 runtime yet (Neoreaver), so whole-compiler v1 checks wait for it or a faster harness.
