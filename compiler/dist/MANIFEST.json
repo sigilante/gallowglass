@@ -2,18 +2,18 @@
   "comment": "Seed Compiler.plan for Python-less self-host builds. See tools/build-self-host.sh.",
   "compiler_plan": {
     "path": "compiler/dist/Compiler.plan",
-    "size_bytes": 1186081,
-    "blake3": "ce940e1a1468f780ec3f73f0efe719eeefdce189f6322be4e9104d22603d920b"
+    "size_bytes": 1205381,
+    "blake3": "42e267b1c6a72cb935c7ce7dd76d25e18881bb598840f62df79edabb459c3861"
   },
   "compiler_source": {
     "path": "compiler/src/Compiler.gls",
-    "size_bytes": 515569,
-    "blake3": "fe8dac762c1ce5a760121ec1dbd9d679b1e3fa4625e6e0e1cda1b41380ff3ae4"
+    "size_bytes": 528149,
+    "blake3": "f6c3e881052314439947c3b3446b3f9482e494514aefcae076c733f4778b639f"
   },
   "produced_by": {
     "tool": "bootstrap/codegen.py (Python)",
     "version": "v1.0.1",
-    "date": "2026-12-02",
+    "date": "2026-12-29",
     "command": "python3 -c 'from bootstrap... emit_program(compile_program(resolve(parse(lex(src))...)))'"
   },
   "verification": {
