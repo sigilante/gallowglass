@@ -50,8 +50,9 @@ run in O(1), eliminating the Python recursion-depth limit that previously blocke
 ~24 compiler emitter tests.
 
 **Jets (Compiler.*):** `add`, `sub`, `mul`, `div_nat`, `mod_nat`, `pow2`, `bit_or`, `bit_and`,
-`shift_left`, `shift_right`, `nat_eq`, `nat_lt`, `lte`, `gte`, `max_nat`, `min_nat`,
-`emit_bind`, `emit_program` (Plan Assembler emitter — avoids O(n²) bigint accumulation).
+`shift_left`, `shift_right`, `nat_eq`, `nat_lt`, `lte`, `gte`, `max_nat`, `min_nat`, and the
+`bytes_*` helpers. `emit_bind` and `emit_program` are not jetted: Path B runs the GLS emitter
+and compares it with `bootstrap/emit_pla.py`.
 
 **Jets (Core.Nat.* / Core.Text.*):** `Core.Nat.{add,mul,pred,is_zero,nat_eq,nat_lt}`,
 `Core.Text.{sub,pow2,div_nat,mod_nat}`, `Core.Text.Prim.{mk_text,text_len,text_nat}`.

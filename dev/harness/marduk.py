@@ -49,6 +49,7 @@ try:
     from marduk import (
         App as _MApp, Law as _MLaw, Nat as _MNat, Pin as _MPin, Val as _MVal,
         evaluate as _m_evaluate,
+        force as _m_force,
         register_jet as _m_register_jet,
         clear_jets as _m_clear_jets,
     )
@@ -174,7 +175,10 @@ def _wrap_legacy_jet(fn):
     def wrapped(*marduk_args):
         unwrapped = []
         for a in marduk_args:
-            _m_evaluate(a)
+            # Normal form, not WHNF: the legacy jets read fields directly
+            # (bytes are ``MkPair len content``), so an unevaluated field
+            # would be read as 0.  These jets take finite data only.
+            _m_force(a)
             if a.type == "nat":
                 unwrapped.append(a.nat)
             elif a.type == "pin" and a.item.type == "nat":
