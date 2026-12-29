@@ -470,3 +470,4 @@ goes. Stages:
 - 2026-12-29: stage D reviews (Elf, Dwarf, Angel, Smith) applied; see the stage D notes. The CEnv flag ruled out in the kill tests was the flag alone; the design carries the dialect in CEnv and as an argument where no env exists.
 - 2026-12-29: draft PR #121 (stage D, stacked on #117); #119 updated (marduk.py docstring); issue #122 (self-host handler arms lose outer parameters).
 - 2026-12-29: #115 merged into master; master merged into `port/plan-v1` and `port/v1-body-builders`. The shadow job's 12 deselects are gone; #115's Plan Assembler emitter tests compile their inputs under the Reaver target (`_compile_for_plan_asm`), since the emitters print Reaver's PLAN only. Full suite 1474 passed on Marduk and on v1; shadow command 784 passed.
+- 2026-12-30: the `plan-v1-shadow` job is gating (`continue-on-error` removed; job id kept, display name now "PLAN v1 (marduk.v1)"). It ran green locally with nothing deselected: 784 passed.

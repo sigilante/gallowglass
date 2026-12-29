@@ -51,20 +51,20 @@ jobs:
           GG_RUN_TUTORIALS: ${{ steps.tut_changed.outputs.tutorials == 'true' && '1' || '0' }}
         run: python3 -m pytest tests/bootstrap/ tests/compiler/ tests/prelude/ tests/sanity/ tests/demos/ -v --tb=short
 
-  # ── PLAN v1 shadow (not gating yet) ───────────────────────────────────
+  # ── PLAN v1 (gating) ──────────────────────────────────────────────────
   # The tests that evaluate through dev.harness.eval, run on PLAN v1:
   # GALLOWGLASS_BACKEND=v1 makes codegen spell v1 (bootstrap/target_v1.py)
   # and the harness reads it with bootstrap.emit_v1.Reader, evaluated by
-  # marduk.v1.  Shadow only (continue-on-error), to be made gating; see
-  # plans/plan-v1-port.md.  Gated above, in the harness job:
+  # marduk.v1.  Gating since 2026-12-30 (the job id keeps its old name,
+  # plan-v1-shadow); see plans/plan-v1-port.md.  Gated above, in the
+  # harness job:
   # v1 codegen seed for seed against the Reaver->v1 oracle
   # (test_target_v1.py, test_v1_oracle.py), linking and PinIds
   # (test_emit_v1.py), the v1 pin store (test_pin_store_v1.py), and the
   # self-host's v1 codegen against Python's (test_selfhost_tree.py).
   plan-v1-shadow:
-    name: PLAN v1 shadow (marduk.v1)
+    name: PLAN v1 (marduk.v1)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
