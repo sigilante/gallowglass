@@ -1298,7 +1298,7 @@ class Compiler:
                 # evaluator can't exec when later saturated.
                 if is_app(val) or is_pin(val):
                     return bconst(val)
-                return P(val)
+                return bconst(P(val))
 
         # Last resort: try with module prefix stripped (for builtins)
         short = fq.split('.')[-1]
@@ -1320,7 +1320,7 @@ class Compiler:
                 return self._compile_nat_literal(val, env)
             if is_app(val) or is_pin(val):
                 return bconst(val)
-            return P(val)
+            return bconst(P(val))
 
         raise CodegenError(
             f'codegen: unbound variable {fq!r}',
@@ -1445,7 +1445,7 @@ class Compiler:
             return self._compile_nat_literal(val, env)
         if is_app(val) or is_pin(val):
             return bconst(val)
-        return P(val)
+        return bconst(P(val))
 
     def _type_to_instance_key(self, ty: Any) -> str | None:
         """Convert a typecheck monotype to an instance-key string.

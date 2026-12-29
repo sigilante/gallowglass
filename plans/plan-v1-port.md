@@ -241,6 +241,44 @@ goes. Stages:
     - PinIds: `bootstrap.pin.compute_pin_id` serialises a Reaver-era seed,
       which cannot hold v1 op nodes (`test_pin_prelude`, and
       `mcp_server.load_prelude` for the Jupyter kernel).
+  - **Part 2 (2026-12-29).** Decisions taken (Neal's question went
+    unanswered; the recommended options, easy to reverse):
+    - Under the v1 target a PinId is the seed.md SHA-256, hex.
+      `pin.pin_ids(compiled, context)` takes it after `emit_v1.link`, so it
+      agrees with the silo manifest (tested, including an MCP snippet
+      linked with the prelude); `build_manifest`, the MCP server and the
+      Jupyter kernel use it. `compute_pin_id` hashes the one value given,
+      as compiled; a non-pin gets the hash of its pin. The pin store
+      saves seed.md seeds and their subpins, and resolves to `marduk.v1`
+      pins. The Reaver path is unchanged, and `test_pin.py` and
+      `test_pin_store.py` (hand-built Reaver values) run under the Reaver
+      target on every backend.
+    - The Reaver-evaluator tests now go through the backend
+      (`bevaluate`/`apply`); `dev.harness.eval.prim_law` spells an op for
+      the current target, and `evaluate_without_jets` is the unjetted
+      reference (the plain PLAN evaluator on legacy/Marduk, as before;
+      v1 with jets off). They pass on all three backends.
+    - Global references in bodies all go through `bconst` (`P(law)` too),
+      so pinned and plain builds spell them alike.
+  - Shadow set: 413 passed, 12 failed — the same 12 stale-jet failures
+    as before C (#115), now on v1 codegen rather than the translator.
+  - The rest of the suite: 11 modules hand codegen output to Reaver-only
+    code (the raw Reaver evaluator, `emit_pla`, hand-built Reaver values)
+    and never used the backend: `test_codegen`, `test_coverage_gaps`,
+    `test_emit_pla`, `test_modules`, `test_programs`, `test_typeclasses`,
+    `compiler/test_lexer`, `demos/test_calculator`, `demos/test_prelude_use`,
+    `test_core_combinators`, `test_core_nat`. Before C they passed under
+    `GALLOWGLASS_BACKEND=v1` by running Reaver; now they say so:
+    `pytestmark = pytest.mark.reaver_only` (`tests/conftest.py`) compiles
+    them under the Reaver target. Porting them to the backend is open.
+    `tests/conftest.py` also imports `dev.harness.eval` once, so the v1
+    default target does not depend on import order (`test_emit_pla` alone
+    used to run under Reaver, in the full run under V1).
+  - Full suite, `GALLOWGLASS_BACKEND=v1`: 1447 passed, 12 failed, the same
+    12 as before C. Default backend: 1459 passed, 0 failed; every Reaver
+    `Compiler.compile` result identical to `port/plan-v1` (Smith's
+    recorder, tutorials on, Lesson06 deselected). Legacy backend: the
+    changed test files pass (161).
 - **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
   and op builders), checked by the GLS emitter against the Python one.
 
@@ -262,3 +300,4 @@ goes. Stages:
 - 2026-12-24: codegen targets: stage A (Reaver, byte-identical) and stage B (V1Target, seed-identical to the oracle).
 - 2026-12-25: stage B review fixes (const, subst, link_with, oracle cases).
 - 2026-12-25: stage C part 1 (Reader in emit_v1, Lowerer to tests, v1 default target in the harness).
+- 2026-12-29: stage C part 2 (v1 PinIds and pin store, backend-neutral prelude tests, reaver_only marker).

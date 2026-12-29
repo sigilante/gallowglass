@@ -101,6 +101,38 @@ else:
 backend_name: str = _BACKEND_NAME
 
 
+def evaluate_without_jets(f, *args):
+    """``f`` applied to ``args``, evaluated with no jets: the reference
+    for jet tests.  On the legacy and Marduk backends this is the plain
+    PLAN evaluator (``dev.harness.plan.evaluate``), as the tests used
+    directly before; on v1 it is :func:`bevaluate` with marduk.v1's jets
+    switched off for the call."""
+    if _BACKEND_NAME == "v1":
+        from marduk.v1 import jets as _v1jets
+        v = f
+        for x in args:
+            v = apply(v, x)
+        was = _v1jets.jets_enabled()
+        _v1jets.set_jets(False)
+        try:
+            return bevaluate(v)
+        finally:
+            _v1jets.set_jets(was)
+    from dev.harness.plan import apply as _papply, evaluate as _peval
+    v = f
+    for x in args:
+        v = _papply(v, x)
+    return _peval(v)
+
+
+def prim_law(name: str, arity: int):
+    """The named primitive op ``name`` as a value, spelled for the current
+    codegen target (a Reaver BPLAN wrapper law, or the v1 op): for tests
+    that need an op as a function argument."""
+    from bootstrap import target as _target
+    return _target.current().prim(name, arity)
+
+
 def _list_to_pylist(v) -> list:
     """Decode a gallowglass List into a Python list of element values.
 

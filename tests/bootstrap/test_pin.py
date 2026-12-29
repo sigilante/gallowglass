@@ -11,10 +11,22 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from bootstrap.pin import compute_pin_id, build_manifest, save_manifest, load_manifest
 from dev.harness.plan import P, L, A, N
+from bootstrap import target
+
+
+@pytest.fixture(autouse=True)
+def _reaver_target():
+    """These tests build Reaver-form values by hand and check the Reaver
+    seed format, so they run under the Reaver target whatever the
+    backend."""
+    with target.using(target.REAVER):
+        yield
 
 
 class TestPinId(unittest.TestCase):

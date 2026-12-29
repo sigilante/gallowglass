@@ -23,6 +23,10 @@ from bootstrap.scope import resolve
 from bootstrap.codegen import compile_program
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
 from dev.harness.plan import apply, evaluate
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 
 # ---------------------------------------------------------------------------

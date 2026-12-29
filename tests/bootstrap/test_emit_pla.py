@@ -19,6 +19,10 @@ from bootstrap.parser import parse
 from bootstrap.scope import resolve
 from bootstrap.codegen import compile_program
 from bootstrap.emit_pla import emit_program
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 
 def _emit(src: str, module: str = 'Demo') -> str:

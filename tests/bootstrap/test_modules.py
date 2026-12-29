@@ -26,6 +26,9 @@ from bootstrap.build import build_modules, BuildError
 from bootstrap.scope import ScopeError
 from dev.harness.plan import N, A, apply, evaluate, is_nat, is_app
 
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
+
 
 # ---------------------------------------------------------------------------
 # Helpers

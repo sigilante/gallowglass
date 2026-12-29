@@ -314,7 +314,7 @@ instance Eq Nat { eq = nat_eq }
         from bootstrap.parser import parse
         from bootstrap.scope import resolve
         from bootstrap.codegen import compile_program as py_compile
-        from dev.harness.plan import N, A, apply, evaluate as peval
+        from dev.harness.plan import N
 
         src = """\
 let nat_eq : Nat → Nat → Bool
@@ -329,9 +329,10 @@ instance Eq Nat { eq = nat_eq }
         resolved, _ = resolve(prog, 'Test', {}, '<test>')
         compiled = py_compile(resolved, 'Test')
 
+        from dev.harness.eval import bevaluate, apply as bapply
         eq_fn = compiled['Test.inst_Eq_Nat_eq']
-        self.assertEqual(peval(apply(apply(eq_fn, N(3)), N(3))), 1)  # 3 == 3
-        self.assertEqual(peval(apply(apply(eq_fn, N(3)), N(4))), 0)  # 3 != 4
+        self.assertEqual(bevaluate(bapply(bapply(eq_fn, N(3)), N(3))), 1)  # 3 == 3
+        self.assertEqual(bevaluate(bapply(bapply(eq_fn, N(3)), N(4))), 0)  # 3 != 4
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,10 @@ is too slow for the Python harness at realistic input sizes).
 import os
 import sys
 import unittest
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 

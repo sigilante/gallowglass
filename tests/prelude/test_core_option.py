@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, N, evaluate, apply, is_app
+from dev.harness.plan import A, N, is_app
 from dev.harness.eval import bevaluate, register_prelude_jets
 from dev.harness.eval import apply as _bapply
 
@@ -98,7 +98,7 @@ class TestCoreOptionHarness(unittest.TestCase):
         eq_opt = self.fn('inst_Eq_Option_eq')
         nat_eq = self.nat_fn('inst_Eq_Nat_eq')
         nat_neq = self.nat_fn('inst_Eq_Nat_neq')
-        return evaluate(apply(apply(apply(apply(eq_opt, nat_eq), nat_neq), x), y))
+        return bevaluate(_bapply(_bapply(_bapply(_bapply(eq_opt, nat_eq), nat_neq), x), y))
 
     def test_eq_none_none(self):
         self.assertEqual(self._eq_option(mk_none(), mk_none()), 1)

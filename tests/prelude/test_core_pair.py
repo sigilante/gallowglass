@@ -13,8 +13,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, N, L, P, evaluate as raw_evaluate, make_bplan_law
-from dev.harness.eval import bevaluate
+from dev.harness.plan import A, N, L, P
+from dev.harness.eval import bevaluate, prim_law
 from dev.harness.eval import apply as _bapply
 
 def apply(f, x):
@@ -108,7 +108,7 @@ class TestCorePairHarness(unittest.TestCase):
 
     def test_map_fst(self):
         """map_fst inc (MkPair 10 20) = MkPair 11 20"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_fst'), inc_fn), mk_pair(N(10), N(20))))
         # Result should be MkPair 11 20 = A(A(0, 11), 20)
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
@@ -121,7 +121,7 @@ class TestCorePairHarness(unittest.TestCase):
 
     def test_map_snd(self):
         """map_snd inc (MkPair 10 20) = MkPair 10 21"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_snd'), inc_fn), mk_pair(N(10), N(20))))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertTrue(result.head.type == 'app', f'Expected nested App, got {result.head}')

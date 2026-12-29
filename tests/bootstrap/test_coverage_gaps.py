@@ -39,6 +39,9 @@ from bootstrap.codegen import compile_program, CodegenError, encode_name
 from bootstrap.build import build_modules, BuildError
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app, evaluate, apply
 
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
+
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -27,6 +27,10 @@ from bootstrap.glass_ir_debug import (
 )
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app, evaluate
 from dev.harness.seed import save_seed, load_seed
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 
 # ---------------------------------------------------------------------------

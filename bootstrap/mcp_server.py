@@ -83,7 +83,7 @@ from bootstrap.glass_ir import (
     render_module, render_fragment as gi_render_fragment,
     collect_pin_deps,
 )
-from bootstrap.pin import compute_pin_id
+from bootstrap.pin import pin_ids as _pin_ids
 from dev.harness.plan import P
 from bootstrap.ide import type_at_position
 from bootstrap.build import PRELUDE_MODULES, BuildError
@@ -204,7 +204,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         class_constraints.update(compiler._class_constraints)
         con_info.update(compiler.con_info)
 
-    pin_ids = {fq: compute_pin_id(v) for fq, v in all_compiled.items()}
+    pin_ids = _pin_ids(all_compiled)
     manifest = {'module': 'Core', 'pins': pin_ids}
 
     return PreludeSnapshot(
@@ -275,7 +275,7 @@ def _compile_snippet(
     )
     snippet_compiled_raw = compiler.compile(resolved)
     snippet_compiled = {k: P(v) for k, v in snippet_compiled_raw.items()}
-    snippet_pins = {fq: compute_pin_id(v) for fq, v in snippet_compiled.items()}
+    snippet_pins = _pin_ids(snippet_compiled, prelude.compiled)
 
     combined_pins = dict(prelude.pin_ids)
     combined_pins.update(snippet_pins)

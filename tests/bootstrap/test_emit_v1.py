@@ -19,6 +19,7 @@ from bootstrap.target_v1 import V1
 from dev.harness.plan import P, L, A, N
 from marduk.v1 import core, notation
 from marduk.v1.core import PIN, LAW
+from marduk.v1.seed import seed as seed_of
 
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 50_000))
 
@@ -133,6 +134,43 @@ class TestSnippet(unittest.TestCase):
     def test_computation_is_normalised(self):
         low = link(_compile('let id = λ n → n\nlet main = id 42'))
         self.assertEqual(low['Test.main'], 42)
+
+
+class TestPinIds(unittest.TestCase):
+    """bootstrap.pin under the v1 target: seed.md hashes."""
+
+    def test_pin_ids_match_the_silo_manifest(self):
+        from bootstrap import pin
+        compiled, low = _prelude()
+        with target.using(V1):
+            ids = pin.pin_ids(compiled)
+        manifest = build_silo(low).manifest
+        for fq, h in manifest.items():
+            self.assertEqual(ids[fq], h.hex(), fq)
+        self.assertEqual(set(ids), set(compiled))
+
+    def test_snippet_pin_ids_use_the_context(self):
+        # The MCP server's snippet path: a snippet law refers to a prelude
+        # law; linked with the prelude, the PinId is the one the whole
+        # program's silo gives it.
+        from bootstrap import mcp_server
+        with target.using(V1):
+            pre = mcp_server.load_prelude()
+            snip = mcp_server._compile_snippet(
+                'let twice : Nat → Nat = λ n → Core.Nat.add n n', 'Test', pre)
+            whole = build_silo(link({**pre.compiled, **snip.compiled})).manifest
+        self.assertEqual(snip.pin_ids['Test.twice'], whole['Test.twice'].hex())
+        for fq in ('Core.Nat.add', 'Core.List.map'):
+            self.assertEqual(pre.pin_ids[fq], whole[fq].hex(), fq)
+
+    def test_compute_pin_id_is_the_seed_hash(self):
+        from bootstrap import pin
+        with target.using(V1):
+            a = pin.compute_pin_id(L(1, _nm('f'), 1))
+            b = pin.compute_pin_id(P(L(1, _nm('f'), 1)))
+        want = hashlib.sha256(seed_of(core.pin(core.law(1, _nm('f'), 1)))).hexdigest()
+        self.assertEqual(a, want)
+        self.assertEqual(b, want)     # a non-pin gets the hash of its pin
 
 
 class TestPrelude(unittest.TestCase):

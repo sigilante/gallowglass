@@ -22,6 +22,10 @@ SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..',
 # ---------------------------------------------------------------------------
 
 from dev.harness.plan import A, N, evaluate as raw_evaluate
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 def _compile_nat():
     from bootstrap.lexer import lex

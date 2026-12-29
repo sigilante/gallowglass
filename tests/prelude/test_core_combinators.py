@@ -35,6 +35,10 @@ def compile_module():
 # ---------------------------------------------------------------------------
 
 from dev.harness.plan import A, N, L, P, evaluate, apply as plan_apply, make_bplan_law
+import pytest
+
+# Hands codegen output to Reaver-only code; see tests/conftest.py.
+pytestmark = pytest.mark.reaver_only
 
 
 class TestCoreCombinatorsHarness(unittest.TestCase):
