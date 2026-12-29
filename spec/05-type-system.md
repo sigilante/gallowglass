@@ -290,7 +290,9 @@ Row unification extends standard type unification to handle effect rows. Given t
 2. For each effect present in one row, finding its counterpart in the other row (effects are matched by name and type arguments).
 3. Unifying the tail: if both rows have tail variables, unifying those variables; if one row is closed and the other open, constraining the open variable to include only the excess effects.
 
-When a declaration's body is checked against its signature, the signature's row variables are rigid: `r` in `Nat → {Know | r} Nat` stands for whatever effects the caller has, so the body cannot perform any effect beyond `Know` by letting `r` absorb it.
+When a declaration's body is checked against its signature, the signature's row variables are rigid: `r` in `Nat → {Know | r} Nat` stands for whatever effects the caller has, so the body cannot perform any effect beyond `Know` by letting `r` absorb it. The same holds for an instance method checked against its class signature. A use of a parameter `cc : {r} τ` may add effects to its row (`({r} Nat) → {Know | r} Nat = λ cc → x ← cc in read x` is valid) but may not drop `r`'s: `({r} Nat) → Nat = λ cc → run cc` is rejected.
+
+A row variable in a constructor field must be a parameter of the type. `type Box = | MkBox (Nat → {r} Nat)` is rejected: a free `r` would be one variable shared by every `Box`.
 
 Formally, a row is a set of effect entries plus an optional tail:
 
@@ -455,7 +457,7 @@ This is faithful when nothing follows the `handle` before its `run`, as in `run 
 
 The bootstrap also implements these parts of §5.1–§5.3:
 
-- An effect `Eᵢ` is discharged only when every one of its operations has a deep arm. An operation with no arm is forwarded to the enclosing handler, and so are the operations a `once` arm's continuation performs (§5.3), so in either case `Eᵢ` stays in the result row.
+- An effect `Eᵢ` is discharged only when every one of its operations is handled: by a deep arm, or by a `once` arm that never mentions its continuation. An operation with no arm is forwarded to the enclosing handler, and so are the operations a `once` arm's continuation performs (§5.3), so in either case `Eᵢ` stays in the result row. When an operation has several arms, the first one counts, as at run time.
 - A handler with no `return` arm uses `return x → x`, so `β = α`.
 - The state-passing pattern of §5.4 is spelled `run (handle c { … }) s₀`: `run` takes the function the handler produces, and needs the computation's row to be empty. The row-polymorphic `{r} (a ⊗ s)` result has no bootstrap spelling yet.
 

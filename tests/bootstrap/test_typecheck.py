@@ -1076,9 +1076,9 @@ def test_113_handler_combinator_keeps_the_callers_row():
     te = pipeline(_KNOW + 'let with_know : ({Know | r} Nat) → {r} Nat' + body)
     assert 'Test.with_know' in te
     check_error(_KNOW + 'let with_know : ({Know | r} Nat) → {} Nat' + body,
-                'cannot unify effect row')
+                "'r' is not in the row")
     check_error(_KNOW + 'let force : ({r} Nat) → Nat = λ cc → run cc\n',
-                'cannot unify effect row')
+                "'r' is not in the row")
 
 
 def test_113_closed_row_does_not_grow_through_unification():
@@ -1101,6 +1101,60 @@ def test_113_closed_row_widens_at_use():
                 'let aa : Nat = run (handle three {\n'
                 '  | return rr → rr\n  | read qq kk → kk 1\n})\n']:
         assert 'Test.aa' in pipeline(pre + src), src
+
+
+def test_113_row_polymorphic_argument_sequences_with_an_effect():
+    # A use of `cc : {r} Nat` may add effects to r but not drop them.
+    for sig, body in [('({r} Nat) → {Know | r} Nat', 'λ cc → xx ← cc in read xx'),
+                      ('({r} Nat) → {Know | r} Nat', 'λ cc → xx ← read 1 in cc'),
+                      ('(Nat → {r} Nat) → {Know | r} Nat', 'λ ff → xx ← read 1 in ff xx')]:
+        assert 'Test.aa' in pipeline(_KNOW + f'let aa : {sig} = {body}\n'), sig
+    check_error(_KNOW + 'let aa : ({r} Nat) → {Know} Nat = λ cc → xx ← cc in read xx\n',
+                "'r' is not in the row")
+
+
+def test_113_closed_parameter_rows_widen_at_use():
+    for sig, body in [('({} Nat) → {Know} Nat', 'λ cc → xx ← cc in read xx'),
+                      ('({Know} Nat) → {Know, Observe} Nat', 'λ cc → xx ← cc in peek xx'),
+                      ('({} Nat) → {} Nat',
+                       'λ cc → handle cc {\n  | return rr → rr\n  | read qq kk → kk 1\n}')]:
+        assert 'Test.aa' in pipeline(_KNOW + f'let aa : {sig} = {body}\n'), sig
+
+
+def test_113_constructor_field_row_variable_must_be_a_parameter():
+    check_error('type Box = | MkBox (Nat → {r} Nat)\n',
+                "row variable 'r' must be a parameter of type Box")
+
+
+def test_113_instance_method_row_variable_is_rigid():
+    src = (_KNOW + 'class Go a {\n  go : a → {r} Nat\n}\n'
+           'instance Go Nat {\n  go = λ nn → read nn\n}\n')
+    check_error(src, "effect row variable 'r'")
+
+
+def test_113_mutual_recursion_generalises_a_partners_row_variable():
+    src = ('let pa : Nat → ({r} Nat) → {r} Nat = λ nn cc → match nn {\n'
+           '  | 0 → cc\n  | mm → qa 0 cc\n}\n'
+           'let qa = λ nn cc → pa nn cc\n'
+           'let main : Nat = run (qa 0 (pure 1))\n')
+    assert 'Test.main' in pipeline(src)
+
+
+def test_113_handler_coverage_follows_the_first_arm():
+    # The runtime takes the first arm for an operation.
+    once_first = ('let aa : Nat = run (handle (xx ← read 1 in read xx) {\n'
+                  '  | return rr → rr\n  | once read qq kk → kk 10\n'
+                  '  | read qq kk → kk 20\n})\n')
+    check_error(_KNOW + once_first, 'closed effect row missing: Know')
+    deep_first = once_first.replace('  | once read qq kk → kk 10\n  | read qq kk → kk 20\n',
+                                    '  | read qq kk → kk 20\n  | once read qq kk → kk 10\n')
+    assert 'Test.aa' in pipeline(_KNOW + deep_first)
+
+
+def test_113_once_arm_that_drops_its_continuation_discharges():
+    src = ('let aa : Nat = run (handle (xx ← read 42 in pure 0) {\n'
+           '  | return rr → rr\n  | once read vv kk → vv\n})\n')
+    assert 'Test.aa' in pipeline(_KNOW + src)
 
 
 @pytest.mark.xfail(strict=True, reason=(
