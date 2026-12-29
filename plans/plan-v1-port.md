@@ -351,6 +351,46 @@ goes. Stages:
       v1 test command).
 - **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
   and op builders), checked by the GLS emitter against the Python one.
+  *(2026-12-29, branch `port/v1-selfhost`.)* Design after the Poet and the
+  Hobbit: the gate compares pre-link trees, not text; the builders take the
+  dialect explicitly; only Python's `link` makes seeds.
+  - `tests/compiler/test_selfhost_tree.py`: the self-host's
+    `compile_program_in d` runs under the harness and its decoded trees
+    must equal Python's `compile_program` under the same target, binding
+    for binding. Fixtures: the 37 Phase G3 sources plus the v1 spelling
+    cases of `test_target_v1.py` (globals in bodies, top-level matches,
+    handlers with resume in each position). 105 passed, 2 strict xfails
+    (tuple literals, which the self-host lacks), on Marduk and v1, about
+    a minute. 29 of the 37 G3 fixtures differ between dialects. Each of
+    these mutants fails it: no call flattening, no sharing, nested lets,
+    raw globals, Reaver subst under v1, Elim z/m swap, wrong op arity.
+  - `Compiler.gls`: CEnv carries the dialect (`cenv_dialect`;
+    `compile_program_in`, `compile_program` = dialect 0); builders with
+    no env take it as an argument. v1: `cg_bapp` flattens and shares,
+    `cg_let` makes flat tables, `cg_const` quotes globals (and instance
+    dicts) in bodies, `subst_v1` respells, ops and Elim are a new
+    `POp gateway (name, arity)` marker, which the gate reads as
+    `V1Target.prim` (a v1 op is a marduk value the self-host cannot
+    build). `_NoV1` compares by reason. Reaver output unchanged except
+    the bug fix below.
+  - Found on the way, both predating v1:
+    - Marduk harness jets for `Compiler.bytes_*` read unevaluated pairs
+      as empty, so under the harness the self-host registered
+      `external mod Reaver.BPLAN` items as `BPLAN.*`. Fixed on its own
+      branch from master (`fix/marduk-pair-jets`), cherry-picked here.
+    - Bootstrap codegen: in a match with a binary constructor arm, a
+      unary constructor no arm names returns 0, not the wildcard
+      (`match t { | Bone a b → 2 | _ → 7 }` gives 0 for `Uu 3`). It broke
+      the self-host's Reaver resume substitution for handlers whose arm
+      bodies hold pinned laws; `subst_reaver` now avoids the shape. Other
+      `Compiler.gls` functions of that shape are not yet audited. Not
+      fixed in the bootstrap.
+  - `compiler/dist` regenerated (Python emit of the new source). Phase H
+    on Reaver has not been run on it locally.
+  - Open: no v1 check of the whole compiler (the self-host on
+    `Compiler.gls` under the harness takes over 50 min; on Reaver, the
+    v1 trees have no Plan Assembler text). The 12 #115 failures remain
+    under `GALLOWGLASS_BACKEND=v1`.
 
 ## Not yet covered
 
@@ -375,3 +415,4 @@ goes. Stages:
 - 2026-12-29: stage C review fixes (Dwarf, Smith, Angel): checked pin store, save_all, shadow job deselects the #115 tests, docs; default 1469 passed, v1 1457 passed + the 12 known.
 - 2026-12-29: reaver_only narrowed to test_emit_pla; 10 modules ported to the backend. Legacy backend, full suite: 2 failures in test_m12_effects (self-call through an effect), the same on master a6a7f48; CI does not run legacy.
 - 2026-12-29: stage D kill tests. On 9 G3-style fixtures, the trees from GLS compile_program, run under the Python harness, equal the trees from Python compile_program on both the marduk and v1 backends (~0.1–0.2 s each; the negative control is unequal). The same check on all of Compiler.gls did not finish in 50 min under the harness, so whole-compiler checks stay on Reaver for now. Ruled out a CEnv dialect flag: 23 of the 39 GLS functions that build bodies have no CEnv in scope.
+- 2026-12-29: stage D on `port/v1-selfhost`: the self-host spells v1 bodies; tree gate 105 passed, 2 xfailed, on Marduk and v1. Default suite 1575 passed (before the dist refresh, only the 2 seed checks failed); v1 suite the 12 #115 failures plus those 2.

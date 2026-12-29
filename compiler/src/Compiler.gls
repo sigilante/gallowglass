@@ -609,6 +609,17 @@ type PlanVal =
                                     -- invocation, only for handler dispatch).
                                     -- Mirrors Python's effect_op_tags dict
                                     -- (bootstrap/codegen.py L754).
+  | POp Nat (Pair Nat Nat)          -- PLAN v1 named op: (gateway, (name,
+                                    -- arity)), gateway 66 (BPLAN) or 82
+                                    -- (RPLAN).  Made only in dialect 1, by
+                                    -- cg_make_gateway_prim and the Elim
+                                    -- builders, where Reaver's PLAN calls
+                                    -- the op through its gateway pin.  A v1
+                                    -- op is a marduk.v1 value the self-host
+                                    -- cannot build; Python reads the marker
+                                    -- as bootstrap.v1_ops.OPS[name] (an
+                                    -- RPLAN op, or a missing name or arity,
+                                    -- has no v1 value).
 
 -- Compilation environment (5 fields → nested Pairs)
 -- globals : List (Pair Nat PlanVal)
@@ -3924,9 +3935,114 @@ let cg_quote_nat : Nat → Nat → PlanVal
         | _ → PNat k                    -- top level: bare nat is safe
       }
 
--- cg_bapp: A(A(N(0), f), x) — application inside a law body
+-- -------------------------------------------------------------------
+-- Body dialects.  `dia` (cenv_dialect) says how a law body is spelled:
+-- 0 = Reaver's PLAN (bootstrap/target.py ReaverTarget), 1 = PLAN v1
+-- (bootstrap/target_v1.py V1Target).  Quotes `(0 x)` are the same in both.
+-- -------------------------------------------------------------------
+
+-- pv_fun / pv_arg: the halves of a PApp.  Call them only on a PApp: the
+-- bootstrap compiles `| PApp .. → .. | _ → v` so that a unary
+-- constructor other than PNat 0's tag returns 0, not v (the subst_reaver
+-- note below).
+let pv_fun : PlanVal → PlanVal
+  = λ v → match v { | PApp f _ → f | _ → v }
+
+let pv_arg : PlanVal → PlanVal
+  = λ v → match v { | PApp _ x → x | _ → PNat 0 }
+
+-- pv_head_is: 1 if v is PNat k applied to zero or more items.
+let pv_head_is : Nat → PlanVal → Nat
+  = λ k v →
+      match (planval_is_app v) {
+        | 0 →
+            match (planval_is_nat v) {
+              | 0 → 0
+              | _ → nat_eq (planval_get_nat v) k
+            }
+        | _ → pv_head_is k (pv_fun v)
+      }
+
+-- pv_is_form: 1 if v is (k a b ..), PNat k applied to at least two items:
+-- a call for k = 0, a let table for k = 1 (target_v1._is_call, _is_table).
+let pv_is_form : Nat → PlanVal → Nat
+  = λ k v →
+      match (planval_is_app v) {
+        | 0 → 0
+        | _ →
+            match (planval_is_app (pv_fun v)) {
+              | 0 → 0
+              | _ → pv_head_is k v
+            }
+      }
+
+-- pv_is_memo: 1 if v is (1 x).
+let pv_is_memo : PlanVal → Nat
+  = λ v →
+      match (planval_is_app v) {
+        | 0 → 0
+        | _ →
+            match (planval_is_nat (pv_fun v)) {
+              | 0 → 0
+              | _ → nat_eq (planval_get_nat (pv_fun v)) 1
+            }
+      }
+
+-- pv_share: a call argument or let binding in v1.  A call is shared as
+-- the memo (1 x): v1 passes arguments by name, and only a memo is
+-- evaluated once (V1Target._share).
+let pv_share : PlanVal → PlanVal
+  = λ x →
+      match (pv_is_form 0 x) {
+        | 0 → x
+        | _ → PApp (PNat 1) x
+      }
+
+-- pv_table_cons: (1 d .. r) → (1 b d .. r).
+let pv_table_cons : PlanVal → PlanVal → PlanVal
+  = λ b v →
+      match (planval_is_app (pv_fun v)) {
+        | 0 → PApp (PApp (pv_fun v) b) (pv_arg v)
+        | _ → PApp (pv_table_cons b (pv_fun v)) (pv_arg v)
+      }
+
+-- cg_bapp: the call `f x` inside a law body (target.call).
+--   Reaver: (0 f x), so f x y is (0 (0 f x) y).
+--   v1:     one flat spine, f x y is (0 f x y); a call argument is shared.
 let cg_bapp : Nat → PlanVal → PlanVal → PlanVal
-  = λ dia f x → PApp (PApp (PNat 0) f) x
+  = λ dia f x →
+      match dia {
+        | 0 → PApp (PApp (PNat 0) f) x
+        | _ →
+            match (pv_is_form 0 f) {
+              | 0 → PApp (PApp (PNat 0) f) (pv_share x)
+              | _ → PApp f (pv_share x)
+            }
+      }
+
+-- cg_let: bind rhs to the next variable in body, at the top of a law body
+-- (target.let).  Reaver: (1 rhs body).  v1: one flat table (1 d .. r),
+-- each binding shared.
+let cg_let : Nat → PlanVal → PlanVal → PlanVal
+  = λ dia rhs body →
+      match dia {
+        | 0 → PApp (PApp (PNat 1) rhs) body
+        | _ →
+            match (pv_is_form 1 body) {
+              | 0 → PApp (PApp (PNat 1) (pv_share rhs)) body
+              | _ → pv_table_cons (pv_share rhs) body
+            }
+      }
+
+-- cg_const: a global's value (pin, law or App) placed in a law body
+-- (target.const).  Reaver reads anything that is not a nat, call or quote
+-- as a constant; v1 needs the quote.
+let cg_const : Nat → PlanVal → PlanVal
+  = λ dia x →
+      match dia {
+        | 0 → x
+        | _ → PApp (PNat 0) x
+      }
 
 -- cg_apply: bapp in law body, direct PApp at top level
 let cg_apply : Nat → PlanVal → PlanVal → Nat → PlanVal
@@ -3940,14 +4056,23 @@ let cg_apply : Nat → PlanVal → PlanVal → Nat → PlanVal
 let cg_ensure_pin : PlanVal → PlanVal
   = λ v → match v { | PPin _ → v | _ → PPin v }
 
--- cg_build_op2: BPLAN-66-wrapped Elim dispatch — ((#pin 66) (Elim id id id z m scr))
--- Mirrors bootstrap/codegen.py::_elim_app (arity=0) / _elim_body (arity>0).
--- The Pin'd nat 66 is BPLAN's named-op gateway ('B'); the inner head is the
--- name nat for "Elim", which Reaver's `op 66` dispatch decodes back to the
--- 6-arg Elim primitive. Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so
--- the legacy `(#pin 2) ...` direct-dispatch form would fire after one arg.
-let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ dia z m scr arity →
+-- cg_build_elim_v1: Elim id id app_fn z m scr in v1 (target_v1.elim_top,
+-- elim_body): the Elim op applied directly at top level; in a law body, a
+-- call of the quoted op.
+let cg_build_elim_v1 : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ app_fn z m scr arity →
+      let elim = POp 66 (MkPair 1835625541 6) in   -- "Elim"
+      let id_pin = PPin id_law in
+      match (nat_eq arity 0) {
+        | 0 →
+            cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1
+              (PApp (PNat 0) elim) id_pin) id_pin) app_fn) z) m) scr
+        | _ → PApp (PApp (PApp (PApp (PApp (PApp elim id_pin) id_pin) app_fn) z) m) scr
+      }
+
+-- cg_build_op2_reaver: cg_build_op2 for Reaver's PLAN.
+let cg_build_op2_reaver : PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ z m scr arity →
       let bplan_pin = PPin (PNat 66) in
       let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
       let id_pin = PPin id_law in
@@ -3956,12 +4081,26 @@ let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
             -- Body context: quote-wrap constants, build via cg_bapp.
             let name_quoted = PApp (PNat 0) elim_head in
             let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia name_quoted id_pin) id_pin) id_pin) z) m) scr in
-            cg_bapp dia bplan_quoted inner
+            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) id_pin) z) m) scr in
+            cg_bapp 0 bplan_quoted inner
         | _ →
             -- Top level: direct App spine; outer wrap is the BPLAN-66 pin.
             let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) id_pin) z) m) scr in
             PApp bplan_pin inner
+      }
+
+-- cg_build_op2: Elim id id id z m scr.  In Reaver, BPLAN-66-wrapped —
+-- ((#pin 66) (Elim id id id z m scr)); in v1, cg_build_elim_v1.
+-- Mirrors bootstrap/codegen.py::_elim_app (arity=0) / _elim_body (arity>0).
+-- The Pin'd nat 66 is BPLAN's named-op gateway ('B'); the inner head is the
+-- name nat for "Elim", which Reaver's `op 66` dispatch decodes back to the
+-- 6-arg Elim primitive. Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so
+-- the legacy `(#pin 2) ...` direct-dispatch form would fire after one arg.
+let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia z m scr arity →
+      match dia {
+        | 0 → cg_build_op2_reaver z m scr arity
+        | _ → cg_build_elim_v1 (PPin id_law) z m scr arity
       }
 
 -- cg_b_decimal_go: build the LE-packed-bytes nat of n's decimal digits.
@@ -3992,11 +4131,9 @@ let cg_b_decimal : Nat → Nat
         | _ → 0x30
       }
 
--- cg_build_reflect_dispatch: BPLAN-66-wrapped Elim with custom app handler —
--- ((#pin 66) (Elim id id app_fn z m scr)).  Same shape as cg_build_op2 but
--- `app_fn` replaces the `id` handler for the App case (used by reflect/show).
-let cg_build_reflect_dispatch : Nat → PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ dia app_fn z m scr arity →
+-- cg_build_reflect_dispatch_reaver: cg_build_reflect_dispatch for Reaver's PLAN.
+let cg_build_reflect_dispatch_reaver : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ app_fn z m scr arity →
       let bplan_pin = PPin (PNat 66) in
       let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
       let id_pin = PPin id_law in
@@ -4004,11 +4141,21 @@ let cg_build_reflect_dispatch : Nat → PlanVal → PlanVal → PlanVal → Plan
         | 0 →
             let name_quoted = PApp (PNat 0) elim_head in
             let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia (cg_bapp dia name_quoted id_pin) id_pin) app_fn) z) m) scr in
-            cg_bapp dia bplan_quoted inner
+            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) app_fn) z) m) scr in
+            cg_bapp 0 bplan_quoted inner
         | _ →
             let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) app_fn) z) m) scr in
             PApp bplan_pin inner
+      }
+
+-- cg_build_reflect_dispatch: BPLAN-66-wrapped Elim with custom app handler —
+-- ((#pin 66) (Elim id id app_fn z m scr)).  Same shape as cg_build_op2 but
+-- `app_fn` replaces the `id` handler for the App case (used by reflect/show).
+let cg_build_reflect_dispatch : Nat → PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia app_fn z m scr arity →
+      match dia {
+        | 0 → cg_build_reflect_dispatch_reaver app_fn z m scr arity
+        | _ → cg_build_elim_v1 app_fn z m scr arity
       }
 
 -- cg_build_reflect_app: Case_(id, id, app_fn, z, const2(0), scr)
@@ -6496,7 +6643,7 @@ let cg_compile_fallback_match : PlanVal → List MatchArm → CEnv
                               let new_idx = add (cenv_arity env) 1 in
                               let arm_env = cenv_bind_local (cenv_set_arity env new_idx) var_name new_idx in
                               let body_val = ce body arm_env ctab hint in
-                              PApp (PApp (PNat 1) scr) body_val
+                              cg_let (cenv_dialect env) scr body_val
                           | _ →
                               let arm_env = cenv_bind_global env var_name scr in
                               ce body arm_env ctab hint
@@ -6607,7 +6754,8 @@ let cg_resolve_global_val : Nat → PlanVal → CEnv → PlanVal
   = λ fq val env →
       match (nat_eq (cenv_arity env) 0) {
         | 0 →
-            -- Inside law body.  Three cases, matching Python's
+            -- Inside law body (a non-nat global goes through cg_const:
+            -- raw in Reaver, quoted in v1).  Three cases, matching Python's
             -- ``_compile_var`` body-context branch (codegen.py L1287-1298):
             --   * Nat            → quote.
             --   * Pin or App     → return as-is (no PPin wrap).
@@ -6627,16 +6775,16 @@ let cg_resolve_global_val : Nat → PlanVal → CEnv → PlanVal
                         match (planval_is_app val) {
                           | 0 →
                               -- Law: wrap in PPin and tag.
-                              cg_tag_global fq (PPin val)
+                              cg_const (cenv_dialect env) (cg_tag_global fq (PPin val))
                           | _ →
                               -- App: tag without PPin wrap so emit
                               -- produces the bare binding symbol.
-                              PNamed fq val
+                              cg_const (cenv_dialect env) (PNamed fq val)
                         }
                     | _ →
                         -- Pin: tag at the outer level (avoids
                         -- double-pin).
-                        PNamed fq val
+                        cg_const (cenv_dialect env) (PNamed fq val)
                   }
               | _ → cg_quote_nat (planval_get_nat val) (cenv_arity env)
             }
@@ -6956,6 +7104,15 @@ let cg_find_first_fq_for_val : PlanVal → List (Pair Nat PlanVal) → Nat
 -- ``Compiler_nat_eq_impl`` rather than ``Compiler_inst_MyEq_Nat``
 -- when the single-method shortcut is bound to the same object as
 -- the impl function.
+-- cg_dict_ref: an instance dictionary as a call argument: in a law body
+-- it is a constant (cg_const), as Python's _compile_global_ref makes it.
+let cg_dict_ref : CEnv → PlanVal → PlanVal
+  = λ env v →
+      match (nat_eq (cenv_arity env) 0) {
+        | 0 → cg_const (cenv_dialect env) v
+        | _ → v
+      }
+
 let cg_resolve_instance_dict
       : Nat → Nat → Nat → CEnv → Option PlanVal
   = λ mod_name class_name type_key env →
@@ -6976,13 +7133,13 @@ let cg_resolve_instance_dict
                   let canon_fq = cg_find_first_fq_for_val val
                                    (cenv_globals env) in
                   match (Reaver.BPLAN.eq canon_fq 0) {
-                    | 0 → Some (cg_tag_global canon_fq val)
+                    | 0 → Some (cg_dict_ref env (cg_tag_global canon_fq val))
                     | _ →
                         -- Defensive: structural-eq scan returned 0
                         -- (no match) even though the direct lookup
                         -- hit.  Fall back to the lookup's own fq.
                         match pair {
-                          | MkPair fq v → Some (cg_tag_global fq v)
+                          | MkPair fq v → Some (cg_dict_ref env (cg_tag_global fq v))
                         }
                   }
             }
@@ -7212,7 +7369,7 @@ let cg_compile_elet : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))
                               let body_env0 = cenv_bind_local (cenv_set_arity env new_idx) name new_idx in
                               let body_env = cenv_mark_top_of_law body_env0 in
                               let body_val = ce body body_env ctab hint in
-                              PApp (PApp (PNat 1) rhs_val) body_val
+                              cg_let (cenv_dialect env) rhs_val body_val
                         }
                     | _ →
                         -- Top level: add to globals
@@ -7427,6 +7584,70 @@ let nn_body_suffix     : Nat = 2036625250             -- "body"
 let nn_rhs_suffix      : Nat = 7563378                -- "rhs"
 let nn_comp_suffix     : Nat = 1886220131             -- "comp"
 
+-- subst_reaver: subst_virtual_resume for Reaver's PLAN.  Written with
+-- planval_is_* tests: as `match expr { | PNat n → .. | PApp f g → .. |
+-- _ → expr }` the bootstrap compiled `PPin x` (a unary constructor no arm
+-- names) to 0, not to expr, so a handler arm body holding a pinned law
+-- came out with a bare 0 in its place.
+let subst_reaver : PlanVal → Nat → PlanVal → PlanVal
+  = λ expr vid replacement →
+      match (planval_is_app expr) {
+        | 0 →
+            match (planval_is_nat expr) {
+              | 0 → expr
+              | _ →
+                  match (nat_eq (planval_get_nat expr) vid) {
+                    | 0 → expr              -- not equal: keep
+                    | _ → replacement       -- equal: substitute
+                  }
+            }
+        | _ →
+            PApp (subst_reaver (pv_fun expr) vid replacement)
+                 (subst_reaver (pv_arg expr) vid replacement)
+      }
+
+-- subst_v1: `mode` says what `e` is: 0 a body expression; 1 a call
+-- (0 f x ..), at least two items; 2 the bindings (1 d ..) of a let table,
+-- at least one, without its body.
+let subst_v1 : Nat → PlanVal → Nat → PlanVal → PlanVal
+  = λ mode e vid repl →
+      match mode {
+        | 0 →
+            match (planval_is_nat e) {
+              | 0 →
+                  match (pv_is_form 0 e) {
+                    | 0 →
+                        match (pv_is_form 1 e) {
+                          | 0 →
+                              match (pv_is_memo e) {
+                                | 0 → e
+                                | _ → PApp (PNat 1) (subst_v1 0 (pv_arg e) vid repl)
+                              }
+                          | _ → PApp (subst_v1 2 (pv_fun e) vid repl) (subst_v1 0 (pv_arg e) vid repl)
+                        }
+                    | _ → subst_v1 1 e vid repl
+                  }
+              | _ →
+                  match (nat_eq (planval_get_nat e) vid) {
+                    | 0 → e
+                    | _ → repl
+                  }
+            }
+        | 1 →
+            let g = pv_fun e in
+            let x = subst_v1 0 (pv_arg e) vid repl in
+            match (pv_is_form 0 g) {
+              | 0 → cg_bapp 1 (subst_v1 0 (pv_arg g) vid repl) x
+              | _ → cg_bapp 1 (subst_v1 1 g vid repl) x
+            }
+        | _ →
+            let dv = pv_share (subst_v1 0 (pv_arg e) vid repl) in
+            match (planval_is_app (pv_fun e)) {
+              | 0 → PApp (PNat 1) dv
+              | _ → PApp (subst_v1 2 (pv_fun e) vid repl) dv
+            }
+      }
+
 -- subst_virtual_resume: walk PlanVal, replacing PNat(virtual_idx) with replacement.
 -- Only PNat and PApp nodes are affected; PLaw/PPin are opaque (no recursion needed
 -- because arm bodies are flat expressions, not nested laws).
@@ -7437,18 +7658,16 @@ let nn_comp_suffix     : Nat = 1886220131             -- "comp"
 -- replacing every OTHER slot reference (de Bruijn indices for op_arg,
 -- captures, etc.) with the resume expression — producing garbage law
 -- bodies in any handler with op arms.
+--
+-- In v1 (subst_v1) the result is respelled, as target_v1.V1Target.subst:
+-- a call whose head becomes a call is flattened, and an argument or let
+-- binding that becomes a call is shared.  A v1 literal is always quoted,
+-- so a bare nat is always a variable; quotes are constants, left alone.
 let subst_virtual_resume : Nat → PlanVal → Nat → PlanVal → PlanVal
   = λ dia expr vid replacement →
-      match expr {
-        | PNat n →
-            match (nat_eq n vid) {
-              | 0 → PNat n              -- not equal: keep
-              | _ → replacement         -- equal: substitute
-            }
-        | PApp f g →
-            PApp (subst_virtual_resume dia f vid replacement)
-                 (subst_virtual_resume dia g vid replacement)
-        | _ → expr
+      match dia {
+        | 0 → subst_reaver expr vid replacement
+        | _ → subst_v1 0 expr vid replacement
       }
 
 -- cg_apply_range: partially apply val to N(start)..N(end_inclusive) via cg_bapp
@@ -8267,19 +8486,28 @@ let cg_bapp_slots_go : Nat → PlanVal → Nat → Nat → PlanVal
         | _ → cg_bapp_slots_go dia (cg_bapp dia acc (PNat cur)) (Core.PLAN.inc cur) max
       }
 
--- cg_make_gateway_prim: build the Pin'd Law for a named primitive with
+-- cg_make_gateway_prim_reaver: build the Pin'd Law for a named primitive with
 -- a specific gateway opcode.  Mirrors `vendor/reaver/src/plan/boot.plan`'s
 -- `bplan` and `rplan` macro expansions:
 --     (#pin (#law "Name" (Name a1 ... aN) ((#pin gateway) ("Name" a1 ... aN))))
 -- gateway = 66 ('B') for BPLAN, 82 ('R') for RPLAN.  Mirrors Python's
 -- _make_bplan_prim which takes a `gateway_pin` kwarg.
-let cg_make_gateway_prim : Nat → Nat → Nat → Nat → PlanVal
-  = λ dia gateway_op prim_name prim_arity →
+let cg_make_gateway_prim_reaver : Nat → Nat → Nat → PlanVal
+  = λ gateway_op prim_name prim_arity →
       let gw_pin = PPin (PNat gateway_op) in
       let quoted_name = PApp (PNat 0) (PNat prim_name) in
-      let inner = cg_bapp_slots_go dia quoted_name 1 prim_arity in
-      let body = cg_bapp dia gw_pin inner in
+      let inner = cg_bapp_slots_go 0 quoted_name 1 prim_arity in
+      let body = cg_bapp 0 gw_pin inner in
       PPin (PLaw prim_name (MkPair prim_arity body))
+
+-- cg_make_gateway_prim: the named primitive `prim_name` of the given
+-- arity: in Reaver, the Pin'd gateway law above; in v1, the POp marker.
+let cg_make_gateway_prim : Nat → Nat → Nat → Nat → PlanVal
+  = λ dia gateway_op prim_name prim_arity →
+      match dia {
+        | 0 → cg_make_gateway_prim_reaver gateway_op prim_name prim_arity
+        | _ → POp gateway_op (MkPair prim_name prim_arity)   -- target_v1.prim
+      }
 
 -- cg_make_bplan_prim: gateway 66 ('B') wrapper.  Kept as a named alias so
 -- existing call sites stay readable.
