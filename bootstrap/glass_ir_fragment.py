@@ -141,6 +141,11 @@ class Fragment:
     values: list[str]          # FQs whose PLAN the focus produces
     elided: bool = False       # pins written as pin#h (budget, spec §7.3)
     stub: bool = False         # over budget even so: no body (spec §7.4)
+    parts: list = field(default_factory=list)   # body split (spec §7.3(3))
+
+    def full_text(self) -> str:
+        """The fragment to compile: its parts reassembled, in order."""
+        return join_parts(self.parts) if self.parts else self.text
 
 
 class FragmentRenderer:
@@ -312,6 +317,11 @@ class FragmentRenderer:
                           class_decls, own, pr, elide=True)
         if count_tokens(frag.text) <= self.budget:
             return frag
+        parts = split_parts(frag.text, self.budget)
+        if parts is not None:
+            frag.parts = parts
+            frag.text = parts[0]
+            return frag
         return self._stub(mb, focus, decls, own)
 
     def _stub(self, mb, focus, decls, own) -> Fragment:
@@ -409,6 +419,75 @@ def _elide(node: Any, hashes: dict) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Body splitting (spec/01-glass-ir.md §7.3, strategy 3)
+# ---------------------------------------------------------------------------
+#
+# Codegen does not pin match arms or let bindings, so a split part cannot
+# reference the others by pin hash as §7.3 describes.  A split fragment is a
+# sequence of parts instead: each repeats the header with a
+# `-- Part: i of n` line and carries the next run of lines, cut where an
+# arm, a binding or a declaration starts when it can be; reassembled in
+# order they are the fragment, which is what the round trip compiles.
+
+def _header(text: str) -> list[str]:
+    out = []
+    for line in text.splitlines():
+        if line.startswith('-- Snapshot:') or line.startswith('-- Source:') \
+                or line.startswith('-- Budget:'):
+            out.append(line)
+        else:
+            break
+    return out
+
+
+def split_parts(text: str, budget: int) -> list[str] | None:
+    """Split `text` into parts that each fit `budget`, or None if one line
+    alone does not fit."""
+    header = _header(text)
+    body = text.splitlines()[len(header):]
+    natural = ('|', 'let ', 'type ', 'eff ', 'class ', 'instance ', '@![', 'match ', 'in')
+
+    def part(i, n, lines):
+        return '\n'.join(header + [f'-- Part: {i} of {n}'] + lines) + '\n'
+
+    # greedy: fill each part, preferring to cut before a natural boundary
+    chunks, cur = [], []
+    for line in body:
+        trial = cur + [line]
+        if count_tokens(part(99, 99, trial)) <= budget:
+            cur = trial
+            continue
+        if not cur:
+            return None
+        cut = len(cur)
+        for k in range(len(cur) - 1, 0, -1):
+            if cur[k].lstrip().startswith(natural):
+                cut = k
+                break
+        chunks.append(cur[:cut])
+        cur = cur[cut:] + [line]
+        if count_tokens(part(99, 99, cur)) > budget:
+            return None
+    chunks.append(cur)
+    n = len(chunks)
+    return [part(i + 1, n, c) for i, c in enumerate(chunks)]
+
+
+def join_parts(parts: list[str]) -> str:
+    """Reassemble a split fragment: the first part's header, then every
+    part's lines in order."""
+    header = _header(parts[0])
+    lines = list(header)
+    for p in parts:
+        ls = p.splitlines()
+        k = len(_header(p))
+        if k < len(ls) and ls[k].startswith('-- Part:'):
+            k += 1
+        lines += ls[k:]
+    return '\n'.join(lines) + '\n'
+
+
+# ---------------------------------------------------------------------------
 # Fragment round trip
 # ---------------------------------------------------------------------------
 
@@ -483,7 +562,7 @@ def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
     if fr.stub:
         return FragmentCheck(fr, [], [], None)   # nothing to compile (spec §7.4)
     try:
-        compiled, pin_errors, doc = compile_fragment(fr.text, store)
+        compiled, pin_errors, doc = compile_fragment(fr.full_text(), store)
     except Exception as e:
         return FragmentCheck(fr, [], [], f'{type(e).__name__}: {e}')
     for name, label in doc.pin_labels.items():

@@ -174,7 +174,7 @@ PinRef        ← PinLit
 
 Pin references appear in expression position wherever a `QualName` or `SnakeName` would appear. They resolve to the pin with the given content hash. In the example in section 2.2, `pin#9c3f81` refers to `Collections.List.map` and `pin#4d7f19` refers to a helper whose name is outside the fragment's budget.
 
-**Bootstrap.** A `PinLit` is a prefix of the PinId. The bootstrap writes 16 hex digits and resolves a prefix in a content-addressed store built from the compiled corpus; a prefix that matches no pin, or more than one, is an error. The PinId is the BLAKE3-256 hash of the value's seed under the Reaver target and the v1 pin hash (SHA-256 of the pin's seed per `seed.md`) under the PLAN v1 target, so the same definition has a different hash in each dialect. A v1 PinId is computed after linking, which evaluates every top-level computation: a binding whose evaluation fails (diverges, or recurses too deep) has no v1 PinId, and its fragment carries no `[PinLit]` label.
+**Bootstrap.** A `PinLit` is a prefix of the PinId. The bootstrap writes 16 hex digits and resolves a prefix in a content-addressed store built from the compiled corpus; a prefix that matches no pin, or more than one, is an error. The PinId is the BLAKE3-256 hash of the value's seed under the Reaver target and the v1 pin hash (SHA-256 of the pin's seed per `seed.md`) under the PLAN v1 target, so the same definition has a different hash in each dialect. A v1 PinId is computed after linking, which evaluates every top-level computation, because a v1 seed holds a normal form: a binding whose evaluation does not finish has no v1 PinId, and its fragment carries no `[PinLit]` label under v1. In the corpus this is one G3 fixture's `main` (`test_nat_dispatch_first_tag_positive`), which never terminates: `go` loops because `tok_peek` never returns `TkEof`. It has no normal form, so there is no hash to show.
 
 ### 3.5 Dictionary Arguments
 
@@ -579,7 +579,7 @@ When a definition exceeds the budget, the renderer splits it into multiple fragm
 
 4. **Type elision.** In extreme cases, type annotations on intermediate let bindings within the body are replaced with `_` (inferred), reducing token count. The round-trip property still holds because the compiler re-infers the same types.
 
-**Bootstrap.** Pin elision is implemented: an over-budget fragment drops its pin declarations and writes `pin#h` in place of each pinned name, resolved through the pin store, and still round-trips. Trace truncation has nothing to truncate in static fragments. Body splitting and type elision are not implemented: a fragment still over budget after pin elision becomes the stub of §7.4.
+**Bootstrap.** Pin elision is implemented: an over-budget fragment drops its pin declarations and writes `pin#h` in place of each pinned name, resolved through the pin store, and still round-trips. Body splitting is implemented with one difference from strategy 3: the bootstrap does not pin match arms or let bindings, so split parts cannot reference one another by hash. A split fragment is a sequence of parts instead, each repeating the header with a `-- Part: i of n` line and carrying the next run of lines, cut where an arm, a binding or a declaration starts when possible; the parts reassembled in order are the fragment, and that is what the round trip compiles. Trace truncation has nothing to truncate in static fragments, and type elision is not implemented. A fragment becomes the stub of §7.4 only when a single line exceeds the budget.
 
 ### 7.4 Budget Declaration
 

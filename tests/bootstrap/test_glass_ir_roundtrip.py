@@ -87,25 +87,36 @@ def test_fragments_round_trip(dialect):
 
 
 @pytest.mark.parametrize('dialect', DIALECTS)
-def test_budget_is_enforced(dialect):
-    """A small budget forces pin elision (pin#h references) and stubs; no
-    fragment exceeds its budget, and elided fragments still round-trip."""
+@pytest.mark.parametrize('budget', [120, 60])
+def test_budget_is_enforced(dialect, budget):
+    """A small budget forces pin elision (pin#h references), then body
+    splitting into parts; a stub is left only when one line alone exceeds
+    the budget.  No part exceeds its budget, and every elided or split
+    fragment still round-trips."""
     with _using(dialect):
         corpus = build_corpus(prelude_sources())
         store = _store(corpus)
-        fr = FragmentRenderer(corpus, store, budget=120)
-        elided = stubs = 0
+        fr = FragmentRenderer(corpus, store, budget=budget)
+        elided = split = stubs = 0
         for mb in corpus:
             for focus, decls in fr.units(mb):
                 frag = fr.render(mb, focus, decls)
-                assert count_tokens(frag.text) <= 120, focus
+                for part in frag.parts or [frag.text]:
+                    assert count_tokens(part) <= budget, focus
                 elided += frag.elided and not frag.stub
+                split += bool(frag.parts)
                 stubs += frag.stub
                 if frag.stub:
                     assert 'definition too large' in frag.text
                 else:
                     assert check_fragment(frag, mb, store).ok, focus
-        assert elided > 0 and stubs > 0
+                if frag.parts:
+                    n = len(frag.parts)
+                    assert all(f'-- Part: {i + 1} of {n}' in p
+                               for i, p in enumerate(frag.parts))
+        assert elided > 0 and split > 0
+        if budget == 120:
+            assert stubs == 0
 
 
 # ---------------------------------------------------------------------------
