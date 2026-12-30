@@ -546,14 +546,19 @@ recorded from codegen (`bootstrap/glass_ir_elab.py`); fragments with a
 hash-resolved pin namespace (`bootstrap/glass_ir_fragment.py`). Render →
 parse → compile → byte-identical PLAN for all 8 prelude modules and 37 G3
 fixtures, whole-module and per fragment (195), under Reaver and PLAN v1, with
-mutation tests that must fail. See spec/01-glass-ir.md §6.3a for what is
-checked and what is not. 28 tests in `tests/bootstrap/test_glass_ir_roundtrip.py`.
+mutation tests that must fail. `FragmentRenderer.verify` compares text handed
+back with the canonical fragment, which catches lies in the slots PLAN forgets
+(contracts, types, class and type bodies, headers). See spec/01-glass-ir.md
+§6.3a for what is checked and what is not. Tests in
+`tests/bootstrap/test_glass_ir_roundtrip.py`.
 
 ### ✅ M17.5 — Prelude Glass IR emission + CI
 
 `bootstrap/build_prelude.py --glass-ir` emits per-definition Glass IR fragments
-to `prelude/glass_ir/`. 64 fragments across 8 modules. Round-trip verified for
-Core.Combinators and Core.Nat. 7 tests.
+to `prelude/glass_ir/`. 64 fragments across 8 modules. 7 tests. These are the
+display renderer's (`bootstrap/glass_ir.py`); the check called "round trip"
+here was a codegen determinism check, now `verify_recompile` (M17.4). The real
+round trip is M17.6.
 
 ---
 

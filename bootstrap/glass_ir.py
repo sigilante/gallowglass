@@ -1,9 +1,9 @@
 """
 Gallowglass Glass IR renderer — SPEC-CONFORMING AST RENDERER.
 
-This module renders resolved AST declarations as Glass IR fragments
-per `spec/01-glass-ir.md`: FQ names, pin hashes, explicit
-dictionaries, round-trippable back to PLAN.
+This module renders resolved AST declarations in a display form close
+to `spec/01-glass-ir.md` (FQ names, pin hashes).  It is not the
+round-trip-checked renderer: see the paragraph after the API list.
 
 The raw-PLAN-value debug dump that used to live alongside the spec
 renderer was moved to `bootstrap/glass_ir_debug.py` in AUDIT.md C5

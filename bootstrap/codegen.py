@@ -4091,11 +4091,15 @@ class ElabLog:
 
     lets:   fq → [(class_fq, type_args, [method_fq, ...])], the expanded
             constraints of a constrained let, in dict-parameter order.
-    insts:  (class_short, type_key) → the same, for a constrained instance.
+    insts:  id(DeclInst) → the same, for a constrained instance.
     calls:  id(ExprApp) → [(class_fq, [chosen global fq, ...])], the
             dictionaries a constrained call received, per constraint.
-    vars:   id(ExprVar) → ('self' | 'local' | 'global', name), how each
-            variable reference compiled (the global's key in env.globals).
+    vars:   id(ExprVar) → ('self' | 'local' | 'global', name, value), how
+            each variable reference compiled (for a global, its key in
+            env.globals and the value it had there).
+    Class default bodies are compiled with recording off: one AST compiled
+    per instance has no single elaboration (glass_ir_elab refuses a default
+    that would need one).
     """
     lets: dict = field(default_factory=dict)
     insts: dict = field(default_factory=dict)

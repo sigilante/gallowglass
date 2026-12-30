@@ -7,11 +7,12 @@ fully qualified, or-patterns are split into arms, guards become nested
 types.  The resolved AST is what codegen compiles, so it is what Glass IR
 shows (spec/01-glass-ir.md §1.1: "what did the compiler actually do?").
 
-The printer here is the inverse of `bootstrap.parser` in Glass IR mode
-(`bootstrap.glass_ir_parse.parse_glass_ir`): for every resolved program
-`P` the corpus covers, parsing `print(P)` gives back `P` (ignoring source
-locations), and so compiles to the same PLAN.  `glass_ir_roundtrip`
-checks that on the prelude and the Phase G3 fixtures.
+The printer is meant to be the inverse of `bootstrap.parser` in Glass IR
+mode (`bootstrap.glass_ir_parse.parse_glass_ir`): parsing `print(P)`
+should give back `P`, ignoring source locations.  What is checked is
+weaker: `glass_ir_roundtrip` requires the reparsed program to compile to
+the same PLAN, on the prelude and the Phase G3 fixtures, and only reports
+a structural difference (one corpus module has one).
 
 Printing rules:
 
@@ -370,10 +371,8 @@ class Printer:
 
     def inst_body(self, e: Any, ind: int) -> str:
         """An instance member body: the parser stops application at the
-        next `name =`, and reads infix operators only inside parentheses,
-        so anything but a lambda or an atom is parenthesised."""
-        if isinstance(e, A.ExprLam):
-            return self.expr(e, ind)
+        next `name =` but not a lambda body, and reads infix operators only
+        inside parentheses, so anything but an atom is parenthesised."""
         return self.arg(e, ind)
 
     def _constraint_prefix(self, constraints) -> str:

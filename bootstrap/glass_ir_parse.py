@@ -9,7 +9,9 @@ A text is in Glass IR mode when it begins with a `FragmentMeta` header:
 
 The lexer drops comments, so the header is read here, from the text,
 before lexing.  The module of the fragment is the `Source` name without
-its last component; every declared name must be qualified with it.  The
+its last component.  Every declared name is qualified; a supporting
+declaration carries its own module, which is recorded per declaration
+(`GlassIRDocument.decl_modules`) and need not be the focus's.  The
 rest of the text is parsed by `bootstrap.parser.Parser` in Glass IR mode
 into a resolved-form `Program` (the same shape `bootstrap.scope.resolve`
 produces), so it goes straight to codegen.
@@ -73,8 +75,14 @@ def read_meta(text: str, filename: str = '<glass-ir>') -> FragmentMeta:
     return FragmentMeta(snap, m.group(1), int(m.group(2)), int(m.group(3)), budget)
 
 
-def parse_glass_ir(text: str, filename: str = '<glass-ir>') -> GlassIRDocument:
-    """Parse a Glass IR fragment into its metadata, pins and program."""
+def parse_glass_ir(text: str, filename: str = '<glass-ir>',
+                   class_methods: dict | None = None) -> GlassIRDocument:
+    """Parse a Glass IR fragment into its metadata, pins and program.
+
+    `class_methods` (class FQ → method names) names the classes the text
+    may use without declaring them; a class the text declares is read
+    from its declaration.  A projection `d.m` must name a method of `d`'s
+    class."""
     meta = read_meta(text, filename)
     if '.' not in meta.source:
         raise ParseError(f'Glass IR: Source {meta.source!r} is not qualified', Loc(filename, 2, 1))
@@ -85,7 +93,7 @@ def parse_glass_ir(text: str, filename: str = '<glass-ir>') -> GlassIRDocument:
     decls = [d for d in prog.decls if not isinstance(d, GirPinDecl)]
     doc = GlassIRDocument(meta, module, Program(decls, prog.loc), pins,
                           dict(parser.pin_labels))
-    lower_dictionaries(doc, parser)
+    lower_dictionaries(doc, parser, class_methods or {})
     doc.decl_modules = {id(new): parser.decl_modules.get(id(old), module)
                         for old, new in zip(decls, doc.program.decls)}
     return doc
@@ -117,13 +125,17 @@ from bootstrap import ast as _A
 
 
 def _lower_expr(e: Any, proj: dict, own: dict) -> Any:
-    """`proj`: dict name → class module; `own`: instance global → class
-    method FQ."""
+    """`proj`: dict name → (class FQ, its methods); `own`: instance global
+    → class method FQ."""
     if isinstance(e, _A.ExprDictProj):
         if e.dict_name not in proj:
             raise ParseError(f'Glass IR: {e.dict_name}.{e.method}: no dictionary '
                              f'parameter {e.dict_name!r}', e.loc)
-        fq = f'{proj[e.dict_name]}.{e.method}'
+        cfq, methods = proj[e.dict_name]
+        if e.method not in methods:
+            raise ParseError(f'Glass IR: {e.dict_name}.{e.method}: {cfq} has no '
+                             f'method {e.method!r}', e.loc)
+        fq = f'{cfq.rsplit(".", 1)[0]}.{e.method}'
         return _A.ExprVar(_A.QualName(fq.split('.'), e.loc), e.loc)
     if isinstance(e, _A.ExprPinRef):
         return _A.ExprVar(_A.QualName([f'pin#{e.pin}'], e.loc), e.loc)
@@ -168,7 +180,24 @@ def _constrain(ty: Any, ds: list) -> Any:
     return _A.TyConstrained(cs, ty, getattr(ty, 'loc', None))
 
 
-def lower_dictionaries(doc: GlassIRDocument, parser: Parser) -> None:
+def lower_dictionaries(doc: GlassIRDocument, parser: Parser,
+                       class_methods: dict) -> None:
+    class_members = {k: set(v) for k, v in class_methods.items()}
+    for d in doc.program.decls:
+        if isinstance(d, _A.DeclClass):
+            fq = f'{parser.decl_modules.get(id(d), doc.module)}.{d.name}'
+            class_members[fq] = {m.name for m in d.members if hasattr(m, 'name')}
+
+    def projections(dicts):
+        """dict name → (class FQ, its methods)."""
+        out = {}
+        for name, cfq in dicts:
+            if cfq not in class_members:
+                raise ParseError(f'Glass IR: dictionary {name!r} has class {cfq!r}, '
+                                 f'which is not declared', doc.program.loc)
+            out[name] = (cfq, class_members[cfq])
+        return out
+
     decls = []
     for d in doc.program.decls:
         if isinstance(d, _A.DeclLet) and d.type_ann is not None:
@@ -182,12 +211,12 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser) -> None:
                                      f'{names} first', d.loc)
                 params = body.params[len(ds):]
                 body = _A.ExprLam(params, body.body, body.loc) if params else body.body
-                proj = {x.name: x.class_name.rsplit('.', 1)[0] for x in ds}
+                proj = projections([(x.name, x.class_name) for x in ds])
                 d = _dc.replace(d, type_ann=_constrain(rest, ds),
                                 body=_lower_expr(body, proj, {}))
         elif isinstance(d, _A.DeclInst) and id(d) in parser.gir_inst_dicts:
             class_fq, dicts = parser.gir_inst_dicts[id(d)]
-            proj = {name: cfq.rsplit('.', 1)[0] for name, cfq, _args in dicts}
+            proj = projections([(name, cfq) for name, cfq, _args in dicts])
             cmod = class_fq.rsplit('.', 1)[0]
             type_key = _type_key(d.type_args[0]) if d.type_args else 'Unknown'
             bundle = f'{parser.decl_modules.get(id(d), doc.module)}.inst_{d.class_name}_{type_key}'

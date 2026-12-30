@@ -14,7 +14,7 @@ round trip must reject it.
 
 from __future__ import annotations
 
-import contextlib
+import re
 import sys
 
 import pytest
@@ -28,7 +28,9 @@ from bootstrap.glass_ir_parse import parse_glass_ir, is_glass_ir
 from bootstrap.glass_ir_roundtrip import (
     build_corpus, prelude_sources, g3_fixtures, roundtrip_module)
 from bootstrap.glass_ir_fragment import (
-    PinStore, FragmentRenderer, Fragment, check_fragment, count_tokens)
+    PinStore, FragmentRenderer, Fragment, check_fragment, count_tokens,
+    split_parts, join_parts)
+from bootstrap.glass_ir_elab import ElaborationError
 from bootstrap import glass_ir_text
 
 
@@ -36,7 +38,9 @@ DIALECTS = ['reaver', 'v1']
 
 
 def _using(dialect):
-    return target.using(V1) if dialect == 'v1' else contextlib.nullcontext()
+    """The dialect explicitly, so GALLOWGLASS_BACKEND does not change what
+    the `reaver` cases run."""
+    return target.using(V1 if dialect == 'v1' else target.REAVER)
 
 
 def _corpora():
@@ -69,9 +73,10 @@ def test_modules_round_trip(dialect):
 @pytest.mark.parametrize('dialect', DIALECTS)
 def test_fragments_round_trip(dialect):
     with _using(dialect):
-        failures, n = [], 0
+        failures, n, unhashable = [], 0, []
         for label, corpus in _corpora():
             store = _store(corpus)
+            unhashable += [f'{label}/{fq}' for fq in store.unhashable]
             fr = FragmentRenderer(corpus, store)
             for mb in corpus:
                 for focus, decls in fr.units(mb):
@@ -84,6 +89,9 @@ def test_fragments_round_trip(dialect):
                                         f'{chk.pin_errors}')
         assert n >= 190
         assert not failures, failures
+        # Only the one binding with no normal form lacks a v1 PinId (spec §3.4).
+        assert unhashable == ([] if dialect == 'reaver' else
+                              ['test_nat_dispatch_first_tag_positive/Compiler.main'])
 
 
 @pytest.mark.parametrize('dialect', DIALECTS)
@@ -171,7 +179,7 @@ def test_instance_heads_and_class_members_render():
     frag = fr.render(mb, 'Core.List.inst_Eq_List',
                      dict(fr.units(mb))['Core.List.inst_Eq_List'])
     assert 'instance (eq_a : Core.Nat.Eq a) => Core.Nat.Eq Core.List.List {' in frag.text
-    assert 'eq = λ xs ys → Core.List.list_eq_go eq_a.eq xs ys' in frag.text
+    assert 'eq = (λ xs ys → Core.List.list_eq_go eq_a.eq xs ys)' in frag.text
     assert '  eq : a → a → Bool' in frag.text          # class member with its type
     assert 'TyCon(' not in frag.text and 'QualName(' not in frag.text
     # the legacy display renderer is fixed too
@@ -323,3 +331,228 @@ def test_header_selects_glass_ir_mode():
 def test_source_only_constructs_are_rejected(text):
     with pytest.raises(ParseError):
         parse_glass_ir(HEAD + text)
+
+
+# ---------------------------------------------------------------------------
+# Verifying text handed back (FragmentRenderer.verify, spec §6.3a)
+# ---------------------------------------------------------------------------
+#
+# PLAN forgets types, contracts, class and type bodies, headers and pin-line
+# types, so the PLAN check cannot see a lie there.  `verify` also compares
+# the text with the canonical fragment.  Each case below is a lie a review
+# found the PLAN check accepted.
+
+SLOTS = TWO_INSTANCES + '''type Shape =
+  | Dot
+  | Box Nat
+let area : Shape → Nat
+  | pre Proven (1 > 0)
+  = λ s → match s { | Dot → 0 | Box n → n }
+let helper : Nat → Nat = λ n → area (Box n)
+'''
+
+TWO_CLASSES = '''class MyEq a {
+  myeq : a → a → Nat
+}
+class Other a {
+  oth : a → Nat
+}
+instance MyEq Nat {
+  myeq = λ x y → 1
+}
+instance Other Nat {
+  oth = λ x → 2
+}
+let ff : ∀ a. MyEq a => Other a => a → a → Nat = λ x y → myeq x y
+'''
+
+
+def _verifier(src):
+    corpus = build_corpus([('Compiler', src)])
+    store = _store(corpus)
+    fr = FragmentRenderer(corpus, store)
+    mb = corpus[0]
+    return fr, {f: fr.render(mb, f, d) for f, d in fr.units(mb)}
+
+
+def _sub(text, old, new):
+    assert re.search(old, text), old
+    return re.sub(old, new, text, count=1)
+
+
+LIES = [
+    ('Compiler.area', r'\(1 > 0\)', '(9 < 0)'),                     # contract predicate
+    ('Compiler.area', r'\n  \| pre [^\n]*', ''),                     # contract dropped
+    ('Compiler.area', r'(\n  = λ s)', r'\n  | post Deferred(NoSolver) (1 > 0)\1'),  # added
+    ('Compiler.area', r'\n  : Compiler.Shape → Nat', ''),            # let type dropped
+    ('Compiler.helper', r'(@!\[pin#\w+\] Compiler.area) : [^\n]*', r'\1 : Nat → Nat'),
+    ('Compiler.helper', r'(Compiler.helper) \[pin#\w+\]', r'\1'),     # focus label dropped
+    ('Compiler.helper', r'pin#(\w\w)\w+\] Compiler.area', r'pin#\1] Compiler.area'),
+    ('Compiler.helper', r'Snapshot: pin#\w+', 'Snapshot: pin#deadbeef'),
+    ('Compiler.helper', r'(Source: Compiler.helper):\d+', r'\1:999'),
+    ('Compiler.helper', r'\n(let Compiler.helper)', r'\nlet Compiler.helper : Nat → Nat = λ n → 0\n\n\1'),
+    ('Compiler.helper', r'\Z', '\nlet Compiler.evil : Nat = 666\n'),
+    ('Compiler.MyEq', r'myeq : a → a → Nat', 'myeq : Text → Text → Nat'),
+    ('Compiler.MyEq', r'\n  myeq : a → a → Nat', ''),
+    ('Compiler.Shape', r'Compiler.Box Nat', 'Compiler.Box Text'),
+    ('Compiler.same', r'\(my_eq_a : Compiler.MyEq a\)', '(my_eq_a : Compiler.MyEq Text)'),
+]
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+@pytest.mark.parametrize('focus,old,new', LIES)
+def test_verify_rejects_lies(dialect, focus, old, new):
+    with _using(dialect):
+        fr, frags = _verifier(SLOTS)
+        text = frags[focus].full_text()
+        assert fr.verify(text).ok
+        chk = fr.verify(_sub(text, old, new))
+        assert chk.status == 'fail', f'lie survived: {old!r} -> {new!r}'
+
+
+def test_verify_ignores_layout_and_comments():
+    fr, frags = _verifier(SLOTS)
+    text = frags['Compiler.area'].full_text()
+    edited = text.replace('\nlet ', '\n-- a comment\n\nlet ', 1).replace(' → 0', '  →  0')
+    assert fr.verify(edited).ok
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+def test_verify_accepts_every_canonical_fragment(dialect):
+    with _using(dialect):
+        for label, corpus in _corpora():
+            store = _store(corpus)
+            fr = FragmentRenderer(corpus, store)
+            for mb in corpus:
+                for focus, decls in fr.units(mb):
+                    chk = fr.verify(fr.render(mb, focus, decls).full_text())
+                    assert chk.ok, (focus, chk.error, chk.canonical_difference,
+                                    chk.plan_differences, chk.pin_errors)
+
+
+def test_types_skipped_are_reported_and_verify_still_sees_type_lies():
+    src = dict(g3_fixtures())['test_guard_pattern']
+    corpus = build_corpus([('Compiler', src)])
+    assert corpus[0].type_env is None            # the module does not typecheck
+    store = _store(corpus)
+    fr = FragmentRenderer(corpus, store)
+    mb = corpus[0]
+    focus, decls = next((f, d) for f, d in fr.units(mb) if d and type(d[0]).__name__ == 'DeclLet')
+    frag = fr.render(mb, focus, decls)
+    chk = check_fragment(frag, mb, store)
+    assert chk.ok and any('types' in u for u in chk.unchecked)
+
+
+def test_projection_from_the_wrong_dictionary_is_rejected():
+    fr, frags = _verifier(TWO_CLASSES)
+    text = frags['Compiler.ff'].full_text()
+    assert 'my_eq_a.myeq' in text and 'other_a' in text
+    chk = fr.verify(text.replace('my_eq_a.myeq', 'other_a.myeq'))
+    assert chk.status == 'fail' and 'has no method' in chk.error
+
+
+def test_stub_is_unchecked_not_ok():
+    corpus = build_corpus(prelude_sources())
+    store = _store(corpus)
+    fr = FragmentRenderer(corpus, store, budget=30)
+    mb = next(m for m in corpus if m.module == 'Core.List')
+    focus, decls = fr.units(mb)[-1]
+    frag = fr.render(mb, focus, decls)
+    assert frag.stub
+    chk = check_fragment(frag, mb, store)
+    assert chk.status == 'unchecked' and not chk.ok
+    assert fr.verify(frag.text).status == 'unchecked'
+
+
+def test_split_parts_are_checked():
+    corpus = build_corpus(prelude_sources())
+    store = _store(corpus)
+    fr = FragmentRenderer(corpus, store, budget=120)
+    frag = next(f for mb in corpus for f in (fr.render(mb, x, d) for x, d in fr.units(mb))
+                if f.parts)
+    mb = next(m for m in corpus if m.module == frag.module)
+    assert fr.verify(frag.parts).ok
+    stale = Fragment(frag.focus, frag.module, 'garbage', frag.values, parts=frag.parts)
+    assert check_fragment(stale, mb, store).status == 'fail'
+    renumbered = [p.replace('-- Part: 1 of', '-- Part: 9 of') for p in frag.parts]
+    with pytest.raises(ValueError):
+        join_parts(renumbered)
+    with pytest.raises(ValueError):
+        join_parts(frag.parts[::-1])
+
+
+def test_split_cuts_without_carrying_an_overflowing_tail():
+    head = '-- Snapshot: pin#0\n-- Source: M.x:1:1\n-- Budget: 40 tokens\n'
+    body = ['a' * 4, '| ' + 'b' * 40, 'c' * 60]
+    parts = split_parts(head + '\n'.join(body) + '\n', 40)
+    assert parts is not None and all(count_tokens(p) <= 40 for p in parts)
+    assert join_parts(parts).splitlines()[3:] == body
+
+
+# ---------------------------------------------------------------------------
+# Rendering cases a review found
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+@pytest.mark.parametrize('src', [
+    # an effect's op tags count the module's earlier effects
+    '''eff Aa {
+  op1 : () → Nat
+}
+eff Bb {
+  op2 : Nat → Nat
+}
+let comp = xx ← op2 3 in op1 ()
+''',
+    # a lambda member followed by another member reparses
+    '''class D a {
+  dv : a → Nat
+  dz : Nat
+}
+instance D Nat {
+  dv = (λ x → 0)
+  dz = 0
+}
+''',
+])
+def test_review_cases_round_trip(dialect, src):
+    with _using(dialect):
+        corpus = build_corpus([('Compiler', src)])
+        mb, store = corpus[0], _store(corpus)
+        assert roundtrip_module(mb).ok
+        fr = FragmentRenderer(corpus, store)
+        for focus, decls in fr.units(mb):
+            assert check_fragment(fr.render(mb, focus, decls), mb, store).ok, focus
+
+
+def test_dictionary_names_do_not_capture_user_variables():
+    src = TWO_INSTANCES.replace('= λ x y → myeq x y', '= λ my_eq_a y → myeq my_eq_a y')
+    fr, frags = _verifier(src)
+    text = frags['Compiler.same'].text
+    assert 'λ my_eq_a2 my_eq_a y → my_eq_a2.myeq my_eq_a y' in text
+
+
+def test_class_default_needing_a_dictionary_is_refused():
+    src = '''class Sh a {
+  sh : a → Nat
+}
+instance Sh Nat {
+  sh = λ x → x
+}
+let use_it : ∀ a. Sh a => a → Nat = λ x → sh x
+class Q a {
+  base : a → Nat
+  extra : a → Nat
+    = λ x → use_it 3
+}
+instance Q Nat {
+  base = λ x → x
+}
+'''
+    corpus = build_corpus([('Compiler', src)])
+    fr = FragmentRenderer(corpus, _store(corpus))
+    mb = corpus[0]
+    units = dict(fr.units(mb))
+    with pytest.raises(ElaborationError, match='use_it'):
+        fr.render(mb, 'Compiler.inst_Q_Nat', units['Compiler.inst_Q_Nat'])
+    assert not roundtrip_module(mb).ok

@@ -43,7 +43,8 @@ class Parser:
         self.pos = 0
         self.filename = filename
         # Glass IR mode (spec/01-glass-ir.md §8): declared names are fully
-        # qualified with `module`, which they must match; `let` names may
+        # qualified, each with its own module (recorded in `decl_modules`;
+        # `module` is the default); `let` names may
         # carry a `[pin#…]` label (collected in `pin_labels`); `use`, `mod`
         # and `export` are rejected.  See bootstrap/glass_ir_parse.py.
         self.glass_ir = glass_ir

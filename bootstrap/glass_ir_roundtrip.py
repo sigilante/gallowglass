@@ -4,9 +4,9 @@ Glass IR round trip (spec/01-glass-ir.md §6).
 For each module of a corpus: compile it as the build does, render it as
 Glass IR text, parse the text back in Glass IR mode, compile the parsed
 program in the same context, and compare the PLAN of every definition.
-A second, independent check compares the parsed program with the
-resolved one structurally (source locations ignored), which localises a
-printer or parser bug before PLAN is compared.
+The parsed program is also compared with the resolved one structurally
+(source locations ignored); that difference is a diagnostic for finding
+printer or parser bugs, and does not fail the round trip.
 
 Two corpora are wired in: the core prelude (8 modules, compiled in build
 order) and the Phase G3 fixtures (`tests/reaver/test_selfhost.py`,
@@ -213,9 +213,14 @@ def roundtrip_module(mb: ModuleBuild,
                      render: Callable[[ModuleBuild], str] = render_module_document
                      ) -> RoundTrip:
     from bootstrap.glass_ir_parse import parse_glass_ir
-    text = render(mb)
+    from bootstrap.glass_ir_elab import ElaborationError
     try:
-        doc = parse_glass_ir(text, f'<glass-ir {mb.module}>')
+        text = render(mb)
+    except ElaborationError as e:          # the renderer refuses (spec §4.1)
+        return RoundTrip(mb.module, '', None, [], f'render: {e}')
+    try:
+        doc = parse_glass_ir(text, f'<glass-ir {mb.module}>',
+                             class_methods=mb.compiler._class_methods)
     except Exception as e:
         return RoundTrip(mb.module, text, None, [], f'parse: {e}')
 

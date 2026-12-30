@@ -88,6 +88,39 @@ def _snake(name: str) -> str:
     return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
 
 
+def _local_names(node: Any, out: set | None = None) -> set:
+    """Every variable name bound or used unqualified in `node`, so a
+    generated dictionary name cannot shadow or be shadowed by one."""
+    out = set() if out is None else out
+    if isinstance(node, A.PatVar):
+        out.add(node.name)
+    elif isinstance(node, A.ExprVar) and len(node.name.parts) == 1:
+        out.add(node.name.parts[0])
+    elif isinstance(node, (list, tuple)):
+        for x in node:
+            _local_names(x, out)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, type):
+        for f in dataclasses.fields(node):
+            if f.name != 'loc':
+                _local_names(getattr(node, f.name), out)
+    return out
+
+
+def _global_names(node: Any, out: set | None = None) -> set:
+    """The qualified names `node` refers to."""
+    out = set() if out is None else out
+    if isinstance(node, A.ExprVar) and len(node.name.parts) > 1:
+        out.add('.'.join(node.name.parts))
+    elif isinstance(node, (list, tuple)):
+        for x in node:
+            _global_names(x, out)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, type):
+        for f in dataclasses.fields(node):
+            if f.name != 'loc':
+                _global_names(getattr(node, f.name), out)
+    return out
+
+
 def _dict_names(entries, used: set) -> list:
     out = []
     for class_fq, type_args, method_fqs in entries:
@@ -202,14 +235,38 @@ class Elaborator:
 
     # -- declarations ---------------------------------------------------------
 
+    def check_class_defaults(self, d: Any) -> None:
+        """Refuse a class whose default method bodies need a dictionary.
+
+        A default is one AST compiled once per instance that uses it, so
+        the dictionaries codegen passes inside it are not a property of the
+        AST and are not recorded.  Printing the default would show the call
+        without them.  Methods of the class itself are fine: codegen binds
+        them to the instance's own methods."""
+        class_fq = f'{self.module}.{d.name}'
+        for m in d.members:
+            body = getattr(m, 'default', None)
+            if body is None:
+                continue
+            for fq in sorted(_global_names(body)):
+                other = self.method_classes.get(fq)
+                if fq in self.c._constrained_lets or (other and other != class_fq):
+                    raise ElaborationError(
+                        f'{class_fq}.{m.name}: the default calls {fq}, which takes '
+                        f'a dictionary; Glass IR cannot show which one each '
+                        f'instance passes')
+
     def decl(self, d: Any) -> Any:
+        if isinstance(d, A.DeclClass):
+            self.check_class_defaults(d)
+            return d
         if isinstance(d, A.DeclLet):
             fq = f'{self.module}.{d.name}'
             entries = self.log.lets.get(fq)
             if entries is None:
                 return ElaboratedLet(dataclasses.replace(
                     d, body=self.expr(d.body, {}, None)), [])
-            dl = _dict_names(entries, set())
+            dl = _dict_names(entries, _local_names(d.body))
             dmap = {m: g.name for g in dl for m in g.method_fqs}
             body = self.expr(d.body, dmap, None)
             binders = [A.PatVar(g.name, d.loc) for g in dl]
@@ -223,7 +280,7 @@ class Elaborator:
             type_key = self.c._typearg_key(d.type_args[0]) if d.type_args else 'Unknown'
             bundle = f'{self.module}.inst_{d.class_name}_{type_key}'
             entries = self.log.insts.get(id(d), [])
-            dl = _dict_names(entries, set())
+            dl = _dict_names(entries, _local_names([m.body for m in d.members]))
             dmap = {m: g.name for g in dl for m in g.method_fqs}
             inst = (bundle, class_fq.rsplit('.', 1)[0])
             members = [dataclasses.replace(m, body=self.expr(m.body, dmap, inst))

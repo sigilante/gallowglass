@@ -91,6 +91,8 @@ The metadata header consists of structured comments. The parser recognizes them 
 
 The `Snapshot` line identifies the immutable heap state from which this fragment was rendered. The `Source` line identifies the source definition being shown. The `Budget` line, when present, declares the maximum token count for the fragment body.
 
+**Bootstrap.** The heap state is the pin store the fragments are rendered from, and the `Snapshot` hash is the first 16 hex digits of the SHA-256 of its sorted `name PinId` lines (`PinStore.snapshot`), so every fragment of one corpus carries the same `Snapshot`, including those whose focus has no PinId (types, effects, classes). A whole-module document, which is not a fragment, writes `pin#00`.
+
 ---
 
 ## 3. Formal PEG Grammar
@@ -294,7 +296,7 @@ Rules:
 - At run time one `DictType` is one PLAN parameter *per method* of its class, in the codegen's method order; the superclass is a separate `DictType`, not a projection of the primary one.
 - A constrained instance names its dictionaries in its head: `instance (eq_a : Core.Nat.Eq a) => Core.Nat.Eq Core.List.List { … }`.
 
-Every dictionary in a fragment is one codegen actually chose, recorded while it compiled (`Compiler(record_elaboration=True)`); where the record cannot be written in this syntax, the renderer refuses rather than show something else.
+Every dictionary in a fragment is one codegen actually chose, recorded while it compiled (`Compiler(record_elaboration=True)`); where the record cannot be written in this syntax, the renderer refuses (`ElaborationError`) rather than show something else. One such case: a class default is one body that codegen compiles once for each instance that uses it, so nothing in it is recorded. A default that calls a constrained function or another class's method would need a dictionary that differs by instance, so the renderer refuses the class, and the module round trip reports that module as failing. Defaults that use only their own class's methods (the prelude's) render.
 
 ### 4.2 Implicit Dictionaries to Named Parameters
 
@@ -534,11 +536,16 @@ Failure in step 4 is a blocking CI error. No code merges with a broken round-tri
 
 `tests/bootstrap/test_glass_ir_roundtrip.py`, in the CI harness job, checks the invariant on two corpora: the core prelude (8 modules, compiled in build order) and the Phase G3 fixtures (37 single-module programs), under both the Reaver and the PLAN v1 target.
 
-- **Whole modules** (`bootstrap/glass_ir_roundtrip.py`): each module is rendered as one Glass IR document, parsed in Glass IR mode, recompiled in the context the build compiled it in, and every definition's PLAN is compared.
-- **Fragments** (`bootstrap/glass_ir_fragment.py`): each `let` (a mutually recursive group is one fragment), instance, type, effect and class is rendered as a fragment and recompiled from its text and the pin store alone. Every pin-declared name is bound to the store's value for its hash, so a wrong hash binds a different value. Then: the PLAN of everything the focus defines must be identical; every `[pin#…]` and `@![pin#…]` label must be the PinId of the name it labels; every contract clause must show the status the bootstrap computed (`Deferred(NoSolver)`); and every `let`'s type, read back from the text, must equal the type checker's scheme.
-- **Mutations**: the same tests edit fragments the way a lying renderer would — drop or swap a dictionary, misqualify a name, change a pin hash or a focus label, claim `Proven`, change a type — and use two deliberately broken renderers; each must be rejected.
+PLAN forgets types, contracts, the bodies of types and classes, headers and the types on pin lines, so a check that compares PLAN alone cannot see a lie in any of them. The bootstrap therefore checks in two layers.
 
-Not verified: the self-hosting compiler emits no Glass IR; `Trace` and `Pending` values need a VM with snapshots (§9); a stub fragment (§7.4) has no body to compile. Programs outside the two corpora are not checked.
+- **Whole modules** (`roundtrip_module`, `bootstrap/glass_ir_roundtrip.py`): each module is rendered as one Glass IR document, parsed in Glass IR mode, recompiled in the context the build compiled it in, and every definition's PLAN is compared. This proves the renderer faithful to PLAN on the corpus. It reports, but does not fail on, a structural difference between the parsed and the resolved AST, and it checks no labels, statuses or types.
+- **The PLAN layer for fragments** (`check_fragment`, `bootstrap/glass_ir_fragment.py`): each `let` (a mutually recursive group is one fragment), instance, type, effect and class is rendered as a fragment and recompiled from its text and the pin store alone. Every pin-declared name is bound to the store's value for its hash, so a wrong hash binds a different value. Then the PLAN of every value the focus defines must be identical; every `[pin#…]` and `@![pin#…]` label present must be the PinId of the name it labels; every contract clause present must show the status the bootstrap computed (`Deferred(NoSolver)`); and every `let` type present must equal the type checker's scheme. A type, effect or class fragment defines no value, so at this layer it is only shown to parse and compile. A dictionary projection `d.m` must name a method of `d`'s class.
+- **Verification against the canonical fragment** (`FragmentRenderer.verify`): for text handed back, the renderer renders the canonical fragment for the focus named on the `Source` line and requires the given text to equal it once both are parsed and locations dropped: the header (`Snapshot`, `Source` with line and column, `Budget`), every pin line with its hash and type, every label, and every declaration, including contracts, types and the bodies of types and classes. It also runs the PLAN layer. Layout and comments do not count; anything else does, including renaming a local. A split fragment's parts must be numbered `1 of n` … `n of n` in order and repeat the header.
+- **Mutations**: the tests edit fragments the way a lying renderer would: drop or swap a dictionary, misqualify a name, change a pin hash or a focus label, claim `Proven`, change a type. Each must fail the PLAN layer. Two deliberately broken renderers must fail the module round trip. The lies a review found the PLAN layer accepts, such as a changed or dropped contract, a dropped `let` type, a falsified pin-line type, header, class member or constructor field, an extra or duplicate definition, or a shortened pin hash, must each fail `verify`.
+
+A check's `status` is `ok`, `fail` or `unchecked`. A stub (§7.4) is `unchecked`, never `ok`. A check that could not run is listed in `unchecked`: types are not checked for a module that does not typecheck (two G3 fixtures, `test_guard_pattern` and `test_if_expression`), though `verify` still compares the types the text shows with the canonical ones.
+
+Not verified: an edited fragment is a proposal, which `verify` reports as a difference rather than judging; the self-hosting compiler emits no Glass IR; `Trace` and `Pending` values need a VM with snapshots (§9); programs outside the two corpora are not checked.
 
 ### 6.4 Scope of the Invariant
 
@@ -579,7 +586,7 @@ When a definition exceeds the budget, the renderer splits it into multiple fragm
 
 4. **Type elision.** In extreme cases, type annotations on intermediate let bindings within the body are replaced with `_` (inferred), reducing token count. The round-trip property still holds because the compiler re-infers the same types.
 
-**Bootstrap.** Pin elision is implemented: an over-budget fragment drops its pin declarations and writes `pin#h` in place of each pinned name, resolved through the pin store, and still round-trips. Body splitting is implemented with one difference from strategy 3: the bootstrap does not pin match arms or let bindings, so split parts cannot reference one another by hash. A split fragment is a sequence of parts instead, each repeating the header with a `-- Part: i of n` line and carrying the next run of lines, cut where an arm, a binding or a declaration starts when possible; the parts reassembled in order are the fragment, and that is what the round trip compiles. Trace truncation has nothing to truncate in static fragments, and type elision is not implemented. A fragment becomes the stub of §7.4 only when a single line exceeds the budget.
+**Bootstrap.** Pin elision is implemented: an over-budget fragment drops its pin declarations and writes `pin#h` in place of each pinned name, resolved through the pin store, and still round-trips. Body splitting is implemented with one difference from strategy 3: the bootstrap does not pin match arms or let bindings, so split parts cannot reference one another by hash. A split fragment is a sequence of parts instead, each repeating the header with a `-- Part: i of n` line and carrying the next run of lines, cut where an arm, a binding or a declaration starts when possible; the parts reassembled in order are the fragment, and that is what the round trip compiles. Trace truncation has nothing to truncate in static fragments, and type elision is not implemented. A fragment becomes the stub of §7.4 only when a single line, with the header and the part line, exceeds the budget.
 
 ### 7.4 Budget Declaration
 
@@ -590,6 +597,8 @@ The budget is declared in the fragment header:
 ```
 
 When omitted, the default budget applies. The renderer never produces a fragment that exceeds its declared budget. If splitting cannot bring the fragment under budget, the renderer emits a diagnostic and produces a stub fragment with a `-- (definition too large; request sub-fragments by pin)` comment.
+
+**Bootstrap.** The stub is the diagnostic: the renderer returns a `Fragment` with `stub` set and prints nothing else. A stub has no body to compile, so its check is `unchecked`.
 
 ---
 
@@ -632,7 +641,7 @@ The following constructs are valid in source mode but invalid (parse errors) in 
 | `package` declarations | Fragments are package-independent |
 | `macro` declarations | Macros are expanded before Glass IR rendering |
 
-**Bootstrap.** Besides the table above, Glass IR mode rejects a `let` type with a constraint and an instance whose constraints are not named dictionaries. A fragment may carry supporting declarations from other modules (the types, classes and effects its focus needs); each declared name is qualified with its own module. A fragment that uses any effect of its module carries all of that module's `eff` declarations, in source order, because the bootstrap numbers effect operations across the module. Effect names in rows are written qualified and read back by their last component (the type checker keys rows by short name).
+**Bootstrap.** Besides the table above, Glass IR mode rejects a `let` type with a constraint and an instance whose constraints are not named dictionaries. A fragment may carry supporting declarations from other modules (the types, classes and effects its focus needs); each declared name is qualified with its own module, and the parser records that module. It does not require it to be the focus's. A fragment that uses any effect of its module carries all of that module's `eff` declarations, in source order, and an `eff` fragment carries the module's earlier ones, because the bootstrap numbers effect operations across the module. The parser also accepts some forms the renderer never writes, such as or-patterns, guards, a definition given twice, or a constraint on a pin line. `verify` rejects them as differences from the canonical fragment. Effect names in rows are written qualified and read back by their last component (the type checker keys rows by short name).
 
 ### 8.4 Shared Constructs
 
@@ -848,4 +857,5 @@ The compiler extracted `Core.Text.split "\n" (Core.Text.from_bytes raw)` into a 
 | Issue | Resolution |
 |-------|------------|
 | Initial draft | Document created with full grammar, elaboration rules, semantic types, round-trip specification, context budget system, mode switching rules, debugger integration, and examples |
+| Bootstrap fragment checks (2026-12-31) | Review of the round trip: the `Snapshot` hash is the pin store's (§2.3); class defaults that need a dictionary are refused (§4.1); §6.3a now separates the PLAN layer from `verify`, which compares with the canonical fragment, and adds the `unchecked` status; stubs and part-splitting corrected (§7.3, §7.4); the parser's acceptance in Glass IR mode stated (§8.3) |
 | Bootstrap round trip (2026-12-30) | Notes on what the Python bootstrap implements: PinLit prefixes and the two hash regimes (§3.4), the flat dictionary ABI and instance bundles (§4.1, §4.2), what the round trip verifies and on which corpora (§6.3a), the reference tokenizer and pin elision (§7), Glass IR mode restrictions and supporting declarations (§8) |

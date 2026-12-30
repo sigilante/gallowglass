@@ -85,6 +85,14 @@ class PinStore:
     def hash_of(self, fq: str) -> str:
         return self.by_name[fq]
 
+    def snapshot(self) -> str:
+        """The heap state the fragments are rendered from: SHA-256 of the
+        store's sorted `name PinId` lines.  It is what a fragment's
+        `-- Snapshot:` line shows (spec/01-glass-ir.md §3.1)."""
+        import hashlib
+        lines = ''.join(f'{n} {h}\n' for n, h in sorted(self.by_name.items()))
+        return hashlib.sha256(lines.encode()).hexdigest()
+
     def resolve(self, prefix: str) -> tuple[str, Any]:
         """The (full hash, value) a hash prefix names; it must be unique."""
         hits = [h for h in self.values if h.startswith(prefix.lower())]
@@ -282,10 +290,19 @@ class FragmentRenderer:
                 m, d = self.type_of_con[c]
                 type_decls[(m, d.name)] = (m, d)
         uses_ops = bool(refs.ops) or any(v in self.eff_of_op for v in refs.values)
+        # Op tags are numbered across the module in declaration order, so a
+        # use of an op needs every effect of the module, and an effect
+        # declaration needs the ones before it.
+        all_effs = [d2 for d2 in mb.resolved.decls if isinstance(d2, A.DeclEff)]
+        own_effs = [d2 for d2 in decls if isinstance(d2, A.DeclEff)]
         if uses_ops:
-            for d2 in mb.resolved.decls:          # all, in order: op tags are
-                if isinstance(d2, A.DeclEff):     # numbered across the module
-                    eff_decls[(mb.module, d2.name)] = (mb.module, d2)
+            needed = all_effs
+        elif own_effs:
+            needed = all_effs[:min(all_effs.index(d2) for d2 in own_effs)]
+        else:
+            needed = []
+        for d2 in needed:
+            eff_decls[(mb.module, d2.name)] = (mb.module, d2)
         for cfq in refs.classes:
             if cfq in self.class_decl:
                 class_decls[cfq] = self.class_decl[cfq]
@@ -326,7 +343,7 @@ class FragmentRenderer:
 
     def _stub(self, mb, focus, decls, own) -> Fragment:
         loc = getattr(decls[0], 'loc', None)
-        text = (f'-- Snapshot: pin#{self._focus_hash(mb, decls, own)[:PIN_PREFIX]}\n'
+        text = (f'-- Snapshot: pin#{self.store.snapshot()[:PIN_PREFIX]}\n'
                 f'-- Source: {focus}:{getattr(loc, "line", 1)}:{getattr(loc, "col", 1)}\n'
                 f'-- Budget: {self.budget} tokens\n'
                 f'-- (definition too large; request sub-fragments by pin)\n')
@@ -339,9 +356,8 @@ class FragmentRenderer:
             eds = [_elide(ed, hashes) for ed in eds]
             pins = []
         lines = []
-        focus_hash = self._focus_hash(mb, decls, own)
         loc = getattr(decls[0], 'loc', None)
-        lines.append(f'-- Snapshot: pin#{focus_hash[:PIN_PREFIX]}')
+        lines.append(f'-- Snapshot: pin#{self.store.snapshot()[:PIN_PREFIX]}')
         lines.append(f'-- Source: {focus}:{getattr(loc, "line", 1)}:{getattr(loc, "col", 1)}')
         lines.append(f'-- Budget: {self.budget} tokens')
         lines.append('')
@@ -355,6 +371,8 @@ class FragmentRenderer:
         support_text = []
         for (m, d) in list(type_decls.values()) + list(eff_decls.values()) + list(class_decls.values()):
             spr = pr if m == mb.module else Printer(m, *qualifiers(m, self.by_module[m].scope_env))
+            if isinstance(d, A.DeclClass):
+                Elaborator(self.by_module[m].compiler, m).check_class_defaults(d)
             support_text.append(spr.decl(d))
         body_text = []
         for d, ed in zip(decls, eds):
@@ -373,6 +391,39 @@ class FragmentRenderer:
         text += '\n\n'.join(body_text) + '\n'
         return Fragment(focus, mb.module, text, sorted(own), elided=elide)
 
+    def verify(self, text: str | list[str]) -> 'FragmentCheck':
+        """Check a fragment handed back as text (or as its split parts):
+        it must be the canonical fragment for the focus its `Source` line
+        names, up to layout and comments, and recompile to the same PLAN.
+
+        PLAN forgets types, contracts, class and type bodies, headers and
+        pin-line types, so the PLAN check alone cannot see a lie in them;
+        comparing with the canonical rendering can (spec §6.3a).  The
+        comparison is exact: renaming a local is a difference.  An edited
+        fragment is a proposal, which this does not judge."""
+        from bootstrap.glass_ir_parse import read_meta
+        if isinstance(text, list):
+            text = join_parts(text)
+        meta = read_meta(text)
+        mb = max((m for m in self.by_module.values()
+                  if meta.source.startswith(m.module + '.')),
+                 key=lambda m: len(m.module), default=None)
+        if mb is None:
+            raise KeyError(f'no module for {meta.source}')
+        units = dict(self.units(mb))
+        if meta.source not in units:
+            raise KeyError(f'{meta.source} is not a fragment of {mb.module}')
+        canon = self.render(mb, meta.source, units[meta.source])
+        given = Fragment(canon.focus, canon.module, text, canon.values,
+                         elided=canon.elided, stub=canon.stub)
+        if canon.stub:
+            return FragmentCheck(given, [], [], None,
+                                 unchecked=['the canonical fragment is a stub'])
+        chk = check_fragment(given, mb, self.store)
+        if chk.error is None:
+            chk.canonical_difference = canonical_difference(text, canon.full_text())
+        return chk
+
     def _class_fq(self, module: str, short: str) -> str:
         local = f'{module}.{short}'
         if local in self.class_decl:
@@ -382,14 +433,6 @@ class FragmentRenderer:
                 return fq
         return local
 
-    def _focus_hash(self, mb, decls, own) -> str:
-        for v in sorted(own):
-            if v in self.store.by_name:
-                return self.store.hash_of(v)
-        import hashlib
-        txt = '\n'.join(Printer(mb.module).decl(d) if not isinstance(d, A.DeclExt)
-                        else repr(d) for d in decls)
-        return hashlib.sha256(txt.encode()).hexdigest()
 
 
 def _elide(node: Any, hashes: dict) -> Any:
@@ -442,7 +485,7 @@ def _header(text: str) -> list[str]:
 
 def split_parts(text: str, budget: int) -> list[str] | None:
     """Split `text` into parts that each fit `budget`, or None if one line
-    alone does not fit."""
+    alone (with the header and the part line) does not fit."""
     header = _header(text)
     body = text.splitlines()[len(header):]
     natural = ('|', 'let ', 'type ', 'eff ', 'class ', 'instance ', '@![', 'match ', 'in')
@@ -464,6 +507,8 @@ def split_parts(text: str, budget: int) -> list[str] | None:
             if cur[k].lstrip().startswith(natural):
                 cut = k
                 break
+        if count_tokens(part(99, 99, cur[cut:] + [line])) > budget:
+            cut = len(cur)            # carrying the tail over would not fit
         chunks.append(cur[:cut])
         cur = cur[cut:] + [line]
         if count_tokens(part(99, 99, cur)) > budget:
@@ -475,15 +520,19 @@ def split_parts(text: str, budget: int) -> list[str] | None:
 
 def join_parts(parts: list[str]) -> str:
     """Reassemble a split fragment: the first part's header, then every
-    part's lines in order."""
+    part's lines in order.  Every part must repeat the header and carry
+    `-- Part: i of n` with i = 1…n in order, n the number of parts."""
     header = _header(parts[0])
     lines = list(header)
-    for p in parts:
+    n = len(parts)
+    for i, p in enumerate(parts, 1):
         ls = p.splitlines()
         k = len(_header(p))
-        if k < len(ls) and ls[k].startswith('-- Part:'):
-            k += 1
-        lines += ls[k:]
+        if _header(p) != header:
+            raise ValueError(f'part {i} of {n}: its header differs from part 1')
+        if k >= len(ls) or ls[k] != f'-- Part: {i} of {n}':
+            raise ValueError(f'part {i} of {n}: expected "-- Part: {i} of {n}"')
+        lines += ls[k + 1:]
     return '\n'.join(lines) + '\n'
 
 
@@ -493,14 +542,26 @@ def join_parts(parts: list[str]) -> str:
 
 @dataclass
 class FragmentCheck:
+    """`status` is `ok`, `fail`, or `unchecked` (nothing was compiled:
+    a stub).  `unchecked` also lists the checks that could not run, such
+    as types for a module that does not typecheck."""
     fragment: Fragment
     plan_differences: list[str]
     pin_errors: list[str]
     error: str | None = None
+    canonical_difference: str | None = None
+    unchecked: list[str] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        if self.error or self.plan_differences or self.pin_errors \
+                or self.canonical_difference:
+            return 'fail'
+        return 'unchecked' if self.fragment.stub else 'ok'
 
     @property
     def ok(self) -> bool:
-        return self.error is None and not self.plan_differences and not self.pin_errors
+        return self.status == 'ok'
 
 
 def compile_fragment(text: str, store: PinStore) -> tuple[dict, list[str], Any]:
@@ -559,9 +620,15 @@ def compile_fragment(text: str, store: PinStore) -> tuple[dict, list[str], Any]:
 
 
 def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
-    if fr.stub:
-        return FragmentCheck(fr, [], [], None)   # nothing to compile (spec §7.4)
+    """The PLAN layer: compile the text against the store, and check the
+    labels, statuses and types it shows.  `FragmentRenderer.verify` adds
+    the comparison with the canonical fragment, which sees the slots PLAN
+    forgets."""
+    if fr.stub:                                  # nothing to compile (spec §7.4)
+        return FragmentCheck(fr, [], [], None, unchecked=['stub'])
     try:
+        if fr.parts and fr.text != fr.parts[0]:
+            raise ValueError('the fragment text is not its first part')
         compiled, pin_errors, doc = compile_fragment(fr.full_text(), store)
     except Exception as e:
         return FragmentCheck(fr, [], [], f'{type(e).__name__}: {e}')
@@ -571,9 +638,29 @@ def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
             pin_errors.append(f'[pin#{label}] is not the PinId of {fq}')
     bad = [v for v in fr.values if compiled.get(v) != mb.compiled.get(v)]
     pin_errors += check_statuses(doc)
+    unchecked = []
     if mb.type_env:
         pin_errors += check_types(doc, mb.type_env)
-    return FragmentCheck(fr, bad, pin_errors)
+    else:
+        unchecked.append(f'types: {mb.module} does not typecheck')
+    return FragmentCheck(fr, bad, pin_errors, unchecked=unchecked)
+
+
+def canonical_difference(given: str, canonical: str) -> str | None:
+    """Where `given` differs from `canonical` once both are parsed and
+    locations dropped (layout and comments do not count), or None."""
+    from bootstrap.glass_ir_parse import parse_glass_ir
+    from bootstrap.glass_ir_roundtrip import strip_locs, first_difference
+
+    def norm(text):
+        doc = parse_glass_ir(text)
+        return (strip_locs(doc.meta), strip_locs(doc.pins), sorted(doc.pin_labels.items()),
+                [(doc.decl_modules.get(id(d)), strip_locs(d)) for d in doc.program.decls])
+    try:
+        g = norm(given)
+    except Exception as e:
+        return f'does not parse: {e}'
+    return first_difference(g, norm(canonical), 'fragment')
 
 
 # ---------------------------------------------------------------------------
