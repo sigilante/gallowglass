@@ -655,7 +655,8 @@ def canonical_difference(given: str, canonical: str) -> str | None:
     def norm(text):
         doc = parse_glass_ir(text)
         return (strip_locs(doc.meta), strip_locs(doc.pins), sorted(doc.pin_labels.items()),
-                [(doc.decl_modules.get(id(d)), strip_locs(d)) for d in doc.program.decls])
+                [(doc.decl_modules.get(id(d)), strip_locs(d)) for d in doc.program.decls],
+                doc.written_names)        # qualifiers the AST drops
     try:
         g = norm(given)
     except Exception as e:

@@ -43,8 +43,35 @@ def _using(dialect):
     return target.using(V1 if dialect == 'v1' else target.REAVER)
 
 
+# Slots the prelude and the G3 fixtures barely exercise: contracts (they
+# have none), an effect, a class with instances, a multi-field type.
+REVIEW = '''type Shape =
+  | Dot
+  | Box Nat
+  | Pair Nat Shape
+eff Counter {
+  tick : Nat → Nat
+}
+class Measure a {
+  size : a → Nat
+}
+instance Measure Nat {
+  size = λ n → n
+}
+let area : Shape → Nat
+  | pre Proven (1 > 0)
+  | post Deferred(NoSolver) (((2 + 3) * 4) ≥ 1)
+  | post Deferred(NoSolver) (5 ≠ 6)
+  = λ s → match s { | Dot → 0 | Box n → n | Pair n t → n }
+let comp = xx ← tick 1 in tick xx
+let measure : ∀ a. Measure a => a → Nat = λ x → size x
+let measured : Nat = measure 3
+'''
+
+
 def _corpora():
-    return ([('prelude', build_corpus(prelude_sources()))] +
+    return ([('prelude', build_corpus(prelude_sources())),
+             ('review', build_corpus([('Compiler', REVIEW)]))] +
             [(name, build_corpus([('Compiler', src)])) for name, src in g3_fixtures()])
 
 
@@ -66,7 +93,7 @@ def test_modules_round_trip(dialect):
                 n += 1
                 if not rt.ok:
                     failures.append(f'{label}/{mb.module}: {rt.error or rt.plan_differences}')
-        assert n == 8 + 37
+        assert n == 8 + 1 + 37
         assert not failures, failures
 
 
@@ -556,3 +583,65 @@ instance Q Nat {
     with pytest.raises(ElaborationError, match='use_it'):
         fr.render(mb, 'Compiler.inst_Q_Nat', units['Compiler.inst_Q_Nat'])
     assert not roundtrip_module(mb).ok
+
+
+# ---------------------------------------------------------------------------
+# A renderer that lies where PLAN cannot see (spec §6.3a)
+# ---------------------------------------------------------------------------
+
+def _lie_in(kind, old, new):
+    """Wrap Printer.decl so declarations of `kind` print `new` for `old`."""
+    real = glass_ir_text.Printer.decl
+
+    def decl(self, d, *a, **k):
+        out = real(self, d, *a, **k)
+        return out.replace(old, new) if type(d).__name__ == kind else out
+    return decl
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+@pytest.mark.parametrize('kind,old,new', [
+    ('DeclLet', '| post', '| pre'),                       # contract kind
+    ('DeclLet', ') ≥ 1)', ') ≤ 1)'),                      # contract predicate
+    ('DeclEff', 'tick : Nat', 'tick : Text'),             # effect op type
+    ('DeclType', 'Compiler.Box Nat', 'Compiler.Box Text'),  # constructor field
+    ('DeclType', 'Compiler.Pair Nat Compiler.Shape', 'Compiler.Pair Nat Evil.Shape'),
+    ('DeclClass', 'size : a → Nat', 'size : a → Text'),   # class member type
+    ('GirInstance', 'Compiler.Measure Nat', 'Evil.Measure Nat'),  # instance class
+])
+def test_lying_renderer_fails_the_slot_check(monkeypatch, dialect, kind, old, new):
+    with _using(dialect):
+        mb = build_corpus([('Compiler', REVIEW)])[0]
+        assert roundtrip_module(mb).ok
+        assert old in roundtrip_module(mb).text
+        monkeypatch.setattr(glass_ir_text.Printer, 'decl', _lie_in(kind, old, new))
+        rt = roundtrip_module(mb)
+        assert new in rt.text
+        assert rt.plan_differences == [] and rt.slot_difference, rt
+        assert not rt.ok
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+@pytest.mark.parametrize('module,focus,old,new', [
+    ('Core.List', 'Core.List.List', 'Cons a (Core.List.List a)', 'Cons a (Evil.Bogus.List a)'),
+    ('Core.List', 'Core.List.concat_list', 'Cons a (Core.List.List a)', 'Cons a (Evil.Bogus.List a)'),
+    ('Core.List', 'Core.List.inst_Eq_List', '=> Core.Nat.Eq Core.List.List', '=> Bogus.Eq Core.List.List'),
+    ('Core.List', 'Core.List.inst_Eq_List', '=> Core.Nat.Eq Core.List.List', '=> Core.Nat.Eq Evil.List'),
+    ('Core.List', 'Core.List.inst_Eq_List', '  eq : a → a → Bool', '  eq : a → a → Evil.Bool'),
+])
+def test_verify_rejects_misqualified_names(dialect, module, focus, old, new):
+    with _using(dialect):
+        corpus = build_corpus(prelude_sources())
+        fr = FragmentRenderer(corpus, _store(corpus))
+        mb = next(m for m in corpus if m.module == module)
+        text = fr.render(mb, focus, dict(fr.units(mb))[focus]).full_text()
+        assert fr.verify(text).ok
+        assert old in text, old
+        assert fr.verify(text.replace(old, new, 1)).status == 'fail'
+
+
+def test_verify_rejects_a_misqualified_effect_op_type():
+    fr, frags = _verifier(REVIEW)
+    text = frags['Compiler.Counter'].full_text()
+    assert fr.verify(text).ok
+    assert fr.verify(text.replace('tick : Nat', 'tick : Evil.Nat', 1)).status == 'fail'

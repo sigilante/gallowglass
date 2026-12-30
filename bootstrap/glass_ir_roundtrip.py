@@ -199,14 +199,17 @@ class RoundTrip:
     ast_difference: str | None
     plan_differences: list[str]
     error: str | None = None
+    slot_difference: str | None = None
 
     @property
     def ok(self) -> bool:
-        """Byte-identical PLAN for every definition.  `ast_difference`
-        is a diagnostic: elaboration rewrites the AST (explicit
-        dictionaries, canonical instance names), so parsed and resolved
-        programs differ wherever codegen made a choice."""
-        return self.error is None and not self.plan_differences
+        """Byte-identical PLAN for every definition, and the slots PLAN
+        forgets (`forgotten_slots`, `misqualified`) as the resolver made
+        them.  `ast_difference` is a diagnostic only: elaboration rewrites
+        expressions (explicit dictionaries, canonical instance names), so
+        parsed and resolved bodies differ wherever codegen made a choice."""
+        return (self.error is None and not self.plan_differences
+                and self.slot_difference is None)
 
 
 def roundtrip_module(mb: ModuleBuild,
@@ -235,12 +238,52 @@ def roundtrip_module(mb: ModuleBuild,
         return out
 
     diff = first_difference(norm(mb.resolved), norm(doc.program))
+    slots = (first_difference(forgotten_slots(mb.resolved), forgotten_slots(doc.program),
+                              'slots')
+             or misqualified(doc.written_names, mb))
     try:
         compiler = Compiler(module=mb.module, explicit_dicts=True, **mb.context)
         new = compiler.compile(doc.program)
     except Exception as e:
         return RoundTrip(mb.module, text, diff, [],
-                         f'compile: {type(e).__name__}: {e}')
+                         f'compile: {type(e).__name__}: {e}', slots)
     bad = [k for k in sorted(set(mb.compiled) | set(new))
            if mb.compiled.get(k) != new.get(k)]
-    return RoundTrip(mb.module, text, diff, bad)
+    return RoundTrip(mb.module, text, diff, bad, None, slots)
+
+
+def forgotten_slots(prog) -> list:
+    """What PLAN does not record, per declaration: contract kinds and
+    predicates; type, effect
+    and class declarations whole; instance heads.  Elaboration rewrites
+    only expressions in bodies, so these must come back from the text
+    exactly as the resolver produced them."""
+    out = []
+    for d in prog.decls:
+        if isinstance(d, A.DeclLet):
+            # a clause's status is the computed one (checked by check_statuses),
+            # not the source's claim, so only kind and predicate must survive
+            out.append(('let', d.name, [(c.kind, strip_locs(c.pred))
+                                        for c in d.contracts or []]))
+        elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass)):
+            out.append(strip_locs(d))
+        elif isinstance(d, A.DeclInst):
+            out.append(('instance', d.class_name, strip_locs(d.type_args),
+                        strip_locs(d.constraints)))
+    return out
+
+
+def misqualified(written: list, mb: ModuleBuild) -> str | None:
+    """The first type or class name the text qualifies differently from
+    the compiler (the qualifier is dropped when the text is parsed, so the
+    slot comparison cannot see it), or None.  Types are qualified by the
+    module's scope; classes as codegen resolves them, which is how it names
+    instance globals."""
+    from bootstrap.glass_ir_elab import qualifiers
+    qt, _qc = qualifiers(mb.module, mb.scope_env)
+    for kind, name in written:
+        short = name.rsplit('.', 1)[-1]
+        want = qt(short) if kind == 'type' else mb.compiler._resolve_class_fq(short)
+        if want != name:
+            return f'{kind} {name!r}: the resolver qualifies it as {want!r}'
+    return None

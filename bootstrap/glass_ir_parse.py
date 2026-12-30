@@ -50,6 +50,7 @@ class GlassIRDocument:
     pins: list[GirPinDecl] = field(default_factory=list)
     pin_labels: dict[str, str] = field(default_factory=dict)  # let short name → hex
     decl_modules: dict = field(default_factory=dict)          # id(decl) → module
+    written_names: list = field(default_factory=list)         # parser.written_names
 
 
 def is_glass_ir(text: str) -> bool:
@@ -93,6 +94,7 @@ def parse_glass_ir(text: str, filename: str = '<glass-ir>',
     decls = [d for d in prog.decls if not isinstance(d, GirPinDecl)]
     doc = GlassIRDocument(meta, module, Program(decls, prog.loc), pins,
                           dict(parser.pin_labels))
+    doc.written_names = list(parser.written_names)
     lower_dictionaries(doc, parser, class_methods or {})
     doc.decl_modules = {id(new): parser.decl_modules.get(id(old), module)
                         for old, new in zip(decls, doc.program.decls)}

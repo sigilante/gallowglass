@@ -548,7 +548,8 @@ parse → compile → byte-identical PLAN for all 8 prelude modules and 37 G3
 fixtures, whole-module and per fragment (195), under Reaver and PLAN v1, with
 mutation tests that must fail. `FragmentRenderer.verify` compares text handed
 back with the canonical fragment, which catches lies in the slots PLAN forgets
-(contracts, types, class and type bodies, headers). See spec/01-glass-ir.md
+(contracts, types, class and type bodies, headers); the module round trip
+checks the renderer itself in those slots. See spec/01-glass-ir.md
 §6.3a for what is checked and what is not. Tests in
 `tests/bootstrap/test_glass_ir_roundtrip.py`.
 

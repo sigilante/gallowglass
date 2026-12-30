@@ -58,6 +58,10 @@ class Parser:
         # (id(decl) → module).  A fragment carries supporting declarations
         # from other modules (the types, effects and classes its focus needs).
         self.decl_modules: dict[int, str] = {}
+        # (kind, name) of every qualified type or class name written in a
+        # slot the resolved AST keeps short ('type' | 'class'), in text order:
+        # lowering drops the qualifier, so checks compare these instead.
+        self.written_names: list[tuple[str, str]] = []
         self._decl_module: str | None = None
         # When True, _is_app_arg_start refuses TSnake tokens followed by ':'
         # to prevent default expressions from consuming the next class member.
@@ -214,7 +218,9 @@ class Parser:
         to the last component (codegen builds instance globals from it)."""
         if not self.glass_ir:
             return self._eat(KIND_PASCAL).value
-        return self._parse_pascal_qual().parts[-1]
+        qn = self._parse_pascal_qual()
+        self.written_names.append(('class', '.'.join(qn.parts)))
+        return qn.parts[-1]
 
     def _lower_type(self, ty: Any) -> Any:
         """In Glass IR mode, a type in a declaration slot the resolver
@@ -223,6 +229,7 @@ class Parser:
         form the resolved AST holds."""
         if not self.glass_ir:
             return ty
+        self.written_names += [('type', n) for n in _type_names(ty)]
         return _lower_type_names(ty)
 
     # =========================================================================
@@ -496,7 +503,7 @@ class Parser:
             return [(d.class_name.rsplit('.', 1)[-1], [_lower_type_names(a) for a in d.args])
                     for d in dicts]
         # Lookahead: if we see PascalName AtomType+ => we have constraints
-        saved = self.pos
+        saved, saved_names = self.pos, len(self.written_names)
         constraints = []
         try:
             c = self._parse_constraint()
@@ -507,6 +514,7 @@ class Parser:
             return constraints
         except ParseError:
             self.pos = saved
+            del self.written_names[saved_names:]
             return []
 
     def _parse_constraint(self) -> tuple[str, list[Any]]:
@@ -573,6 +581,7 @@ class Parser:
         if self.glass_ir:
             class_qn = self._parse_pascal_qual()
             class_fq = '.'.join(class_qn.parts)
+            self.written_names.append(('class', class_fq))
             name = class_qn.parts[-1]
         else:
             name = self._eat(KIND_PASCAL).value
@@ -678,10 +687,12 @@ class Parser:
         # Try constrained type: Constraint => Type
         # (backtrack if => not found)
         saved = self.pos
+        saved_names = len(self.written_names)
         try:
             return self._parse_constrained_type()
         except ParseError:
             self.pos = saved
+            del self.written_names[saved_names:]
         return self._parse_fun_type()
 
     def _parse_forall_type(self) -> TyForall:
@@ -728,6 +739,7 @@ class Parser:
             # Use backtracking: if parsing as eff row fails, fall through to
             # _parse_sum_prod_type which reaches _parse_atom_type handling { as record.
             saved = self.pos
+            saved_names = len(self.written_names)
             try:
                 self._advance()
                 row = self._parse_eff_row()
@@ -736,6 +748,7 @@ class Parser:
                 return TyEffect(row, ty, loc)
             except ParseError:
                 self.pos = saved
+                del self.written_names[saved_names:]
         return self._parse_sum_prod_type()
 
     def _parse_eff_row(self) -> EffRow:
@@ -1112,6 +1125,7 @@ class Parser:
             t2 = self._peek2()
             if t2 is not None and t2.kind in (KIND_SNAKE, KIND_TYPEVAR, KIND_ROWVAR):
                 saved = self.pos
+                saved_names = len(self.written_names)
                 try:
                     self._advance()   # consume '{'
                     fields = self._parse_record_update_fields()
@@ -1119,6 +1133,7 @@ class Parser:
                     return ExprRecordUpdate(expr, fields, loc)
                 except ParseError:
                     self.pos = saved
+                    del self.written_names[saved_names:]
         return expr
 
     def _parse_record_update_fields(self) -> list[tuple[str, Any]]:
@@ -1312,11 +1327,13 @@ class Parser:
             # Try parsing expression; if it fails (e.g. left section),
             # backtrack and try left section parsing
             saved_pos = self.pos
+            saved_names = len(self.written_names)
             try:
                 first = self._parse_expr()
             except ParseError:
                 # Might be a left section: (expr op)
                 self.pos = saved_pos
+                del self.written_names[saved_names:]
                 first = self._parse_cons_expr()
                 if self._check(KIND_OP) and self._peek().value not in ('→', '←', '¬'):
                     op = self._peek().value
@@ -1681,6 +1698,22 @@ def _has_constraint(ty: Any) -> bool:
     if isinstance(ty, TyForall):
         return _has_constraint(ty.body)
     return False
+
+
+def _type_names(ty: Any, out: list | None = None) -> list[str]:
+    """The TyCon names in `ty`, in order, as written."""
+    import dataclasses
+    out = [] if out is None else out
+    if isinstance(ty, TyCon):
+        out.append('.'.join(ty.name.parts))
+    elif isinstance(ty, (list, tuple)):
+        for x in ty:
+            _type_names(x, out)
+    elif dataclasses.is_dataclass(ty) and not isinstance(ty, type):
+        for f in dataclasses.fields(ty):
+            if f.name != 'loc':
+                _type_names(getattr(ty, f.name), out)
+    return out
 
 
 def _lower_type_names(ty: Any) -> Any:
