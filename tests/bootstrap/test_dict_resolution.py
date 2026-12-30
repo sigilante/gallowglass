@@ -599,3 +599,15 @@ def test_kernel_class_method_on_prelude_lists():
     assert ev.eval_cell('match Nil { | Nil → 7 | Cons _ _ → 8 }').value_text == '7'
     assert ev.eval_cell('eq (Cons 1 Nil) (Cons 1 Nil)').value_text == 'True'
     assert ev.eval_cell('eq (Cons 1 Nil) (Cons 2 Nil)').value_text == 'False'
+
+
+def test_orphan_instance_from_a_module_that_did_not_type_check():
+    # Its head type is unknown, so it is not taken for another module's type.
+    from bootstrap.codegen import CodegenError
+    broken = _E + 'let broken : Nat = Lo 5\n'
+    user = '''use A unqualified { Size, size, On }
+use E
+let t1 : Nat = size On
+'''
+    with pytest.raises(CodegenError, match='no instance Size Flag'):
+        build_corpus([('A', _A), ('B', _B), ('E', broken), ('C', user)])

@@ -1049,6 +1049,12 @@ class Compiler:
                 return False    # an instance of another class of this name
             if info is not None and info[2] and type_fq and info[2] != type_fq:
                 return False    # an instance for another type of this name
+            if (type_mod is not None and mod != type_mod
+                    and (info is None or not info[2])):
+                # An instance outside the type's own module whose head type
+                # is unknown (its module did not type-check): it may be for
+                # another type of this name, so it is not taken.
+                return False
             return (type_mod is None or mod == type_mod
                     or (mod, type_key) not in declared)
 

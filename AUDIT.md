@@ -610,7 +610,9 @@ so future sessions can pick up where the current one stopped.)
       (`match Nil { | Nil → 7 | Cons _ _ → 8 }` gave 0 in the kernel at
       17a0816, and after #133 `eq (Cons 1 Nil) (Cons 1 Nil)` gave
       `False`); `load_prelude` now leaves nats unpinned (test:
-      `test_kernel_class_method_on_prelude_lists`). Open:
+      `test_kernel_class_method_on_prelude_lists`), which changes the
+      PinIds the MCP server reports for nullary prelude constructors
+      (`Core.List.Nil`) and for snippets that reference them. Open:
       `build_modules(pin_wrap=True)` (`bootstrap/build_prelude.py`), whose
       pinned outputs other tests pin.
 
