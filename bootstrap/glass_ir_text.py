@@ -39,6 +39,12 @@ class GlassIRPrintError(Exception):
     """A resolved-AST shape the Glass IR printer cannot express."""
 
 
+# The proof status the bootstrap computes for every contract clause: it has
+# no solver, so nothing is discharged (spec/05-type-system.md §10).  Glass IR
+# shows this, not the status the source wrote (spec/01-glass-ir.md §6.2).
+BOOTSTRAP_PROOF_STATUS = 'Deferred(NoSolver)'
+
+
 # ---------------------------------------------------------------------------
 # Literals
 # ---------------------------------------------------------------------------
@@ -90,7 +96,7 @@ class Printer:
 
     _ATOMS = (A.ExprVar, A.ExprNat, A.ExprText, A.ExprRawText, A.ExprBytes,
               A.ExprHexBytes, A.ExprUnit, A.ExprTuple, A.ExprDictArg,
-              A.ExprDictProj)
+              A.ExprDictProj, A.ExprPinRef)
 
     def arg(self, e: Any, ind: int) -> str:
         """`e` in an argument / operand / scrutinee position."""
@@ -108,6 +114,8 @@ class Printer:
             return f'[{self.expr(e.expr, ind)}]'
         if isinstance(e, A.ExprDictProj):
             return f'{e.dict_name}.{e.method}'
+        if isinstance(e, A.ExprPinRef):
+            return f'pin#{e.pin}'
         if isinstance(e, A.ExprNat):
             return str(e.value)
         if isinstance(e, A.ExprText):
@@ -268,7 +276,7 @@ class Printer:
             text = ' '.join(_token_text(t) for t in pred[1])
         else:
             raise GlassIRPrintError('unprintable contract predicate')
-        return f'  | {c.kind} {c.status} ({text})'
+        return f'  | {c.kind} {BOOTSTRAP_PROOF_STATUS} ({text})'
 
     def decl(self, d: Any, type_text: str | None = None,
              pin: str | None = None) -> str:
@@ -401,7 +409,7 @@ def _token_text(tok: Any) -> str:
 # Inferred types (typecheck Schemes)
 # ---------------------------------------------------------------------------
 
-def render_scheme(scheme: Any) -> str:
+def render_scheme(scheme: Any, qualify_effect=None) -> str:
     """Print a typecheck `Scheme` in Glass IR type syntax.
 
     Generalised variables are renamed so the lexer reads them back as the
@@ -485,7 +493,8 @@ def render_scheme(scheme: Any) -> str:
         while isinstance(r, TRow):
             for name in sorted(r.effects):
                 args = r.effects[name]
-                entries.append(name + ''.join(' ' + atom(a) for a in args))
+                shown = qualify_effect(name) if qualify_effect else name
+                entries.append(shown + ''.join(' ' + atom(a) for a in args))
             r = r.tail
         if r is not None:
             tail = ty(r)

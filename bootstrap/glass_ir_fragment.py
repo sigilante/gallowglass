@@ -139,6 +139,8 @@ class Fragment:
     module: str
     text: str
     values: list[str]          # FQs whose PLAN the focus produces
+    elided: bool = False       # pins written as pin#h (budget, spec §7.3)
+    stub: bool = False         # over budget even so: no body (spec §7.4)
 
 
 class FragmentRenderer:
@@ -168,6 +170,12 @@ class FragmentRenderer:
         for mb in corpus:
             if mb.type_env:
                 self.type_env.update(mb.type_env)
+        shorts: dict[str, list[str]] = {}
+        for op_fq in self.eff_of_op:
+            eff_fq = op_fq.rsplit('.', 1)[0]
+            shorts.setdefault(eff_fq.rsplit('.', 1)[1], []).append(eff_fq)
+        self.qualify_effect = lambda n: (sorted(set(shorts[n]))[0]
+                                         if len(set(shorts.get(n, []))) == 1 else n)
 
     # -- the units ------------------------------------------------------------
 
@@ -296,6 +304,30 @@ class FragmentRenderer:
                       if v in defined and v not in own and v not in covered
                       and v in self.store.by_name)
 
+        frag = self._text(mb, focus, decls, eds, pins, type_decls, eff_decls,
+                          class_decls, own, pr, elide=False)
+        if count_tokens(frag.text) <= self.budget:
+            return frag
+        frag = self._text(mb, focus, decls, eds, pins, type_decls, eff_decls,
+                          class_decls, own, pr, elide=True)
+        if count_tokens(frag.text) <= self.budget:
+            return frag
+        return self._stub(mb, focus, decls, own)
+
+    def _stub(self, mb, focus, decls, own) -> Fragment:
+        loc = getattr(decls[0], 'loc', None)
+        text = (f'-- Snapshot: pin#{self._focus_hash(mb, decls, own)[:PIN_PREFIX]}\n'
+                f'-- Source: {focus}:{getattr(loc, "line", 1)}:{getattr(loc, "col", 1)}\n'
+                f'-- Budget: {self.budget} tokens\n'
+                f'-- (definition too large; request sub-fragments by pin)\n')
+        return Fragment(focus, mb.module, text, sorted(own), elided=True, stub=True)
+
+    def _text(self, mb, focus, decls, eds, pins, type_decls, eff_decls,
+              class_decls, own, pr, elide: bool) -> Fragment:
+        if elide:
+            hashes = {v: self.store.hash_of(v)[:PIN_PREFIX] for v in pins}
+            eds = [_elide(ed, hashes) for ed in eds]
+            pins = []
         lines = []
         focus_hash = self._focus_hash(mb, decls, own)
         loc = getattr(decls[0], 'loc', None)
@@ -306,7 +338,7 @@ class FragmentRenderer:
         for v in pins:
             h = self.store.hash_of(v)[:PIN_PREFIX]
             sch = self.type_env.get(v)
-            ty = f' : {render_scheme(sch)}' if sch is not None else ''
+            ty = f' : {render_scheme(sch, self.qualify_effect)}' if sch is not None else ''
             lines.append(f'@![pin#{h}] {v}{ty}')
         if pins:
             lines.append('')
@@ -321,7 +353,7 @@ class FragmentRenderer:
             if isinstance(d, A.DeclLet):
                 fq = f'{mb.module}.{d.name}'
                 sch = self.type_env.get(fq)
-                tt = render_scheme(sch) if sch is not None else None
+                tt = render_scheme(sch, self.qualify_effect) if sch is not None else None
                 if fq in self.store.by_name:
                     pin = self.store.hash_of(fq)[:PIN_PREFIX]
             body_text.append(pr.decl(ed, type_text=tt, pin=pin))
@@ -329,7 +361,7 @@ class FragmentRenderer:
         if support_text:
             text += '\n\n'.join(support_text) + '\n\n'
         text += '\n\n'.join(body_text) + '\n'
-        return Fragment(focus, mb.module, text, sorted(own))
+        return Fragment(focus, mb.module, text, sorted(own), elided=elide)
 
     def _class_fq(self, module: str, short: str) -> str:
         local = f'{module}.{short}'
@@ -348,6 +380,32 @@ class FragmentRenderer:
         txt = '\n'.join(Printer(mb.module).decl(d) if not isinstance(d, A.DeclExt)
                         else repr(d) for d in decls)
         return hashlib.sha256(txt.encode()).hexdigest()
+
+
+def _elide(node: Any, hashes: dict) -> Any:
+    """Replace references to the names in `hashes` by `pin#h` references."""
+    if isinstance(node, A.ExprVar):
+        fq = '.'.join(node.name.parts)
+        if fq in hashes:
+            return A.ExprPinRef(hashes[fq], node.loc)
+        return node
+    if isinstance(node, A.ExprDictArg):
+        return node                       # a bundle names an instance, not a pin
+    if isinstance(node, list):
+        return [_elide(x, hashes) for x in node]
+    if isinstance(node, tuple):
+        return tuple(_elide(x, hashes) for x in node)
+    if dataclasses.is_dataclass(node) and not isinstance(node, type):
+        changes = {}
+        for f in dataclasses.fields(node):
+            if f.name == 'loc':
+                continue
+            v = getattr(node, f.name)
+            nv = _elide(v, hashes)
+            if nv is not v:
+                changes[f.name] = nv
+        return dataclasses.replace(node, **changes) if changes else node
+    return node
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +445,13 @@ def compile_fragment(text: str, store: PinStore) -> tuple[dict, list[str], Any]:
         if store.by_name.get(p.name, '').startswith(p.pin.lower()) is False:
             pin_errors.append(f'pin#{p.pin} is not the PinId of {p.name}')
         pre[p.name] = val
+    for name in _pin_ref_names(doc.program):
+        try:
+            _full, val = store.resolve(name[4:])
+        except KeyError as e:
+            pin_errors.append(str(e))
+            continue
+        pre[name] = val
     # supporting declarations from other modules: compile them in their own
     # module, for their constructors, class tables and values
     by_mod: dict[str, list] = {}
@@ -415,6 +480,8 @@ def compile_fragment(text: str, store: PinStore) -> tuple[dict, list[str], Any]:
 
 
 def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
+    if fr.stub:
+        return FragmentCheck(fr, [], [], None)   # nothing to compile (spec §7.4)
     try:
         compiled, pin_errors, doc = compile_fragment(fr.text, store)
     except Exception as e:
@@ -424,4 +491,67 @@ def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
         if not store.by_name.get(fq, '').startswith(label.lower()):
             pin_errors.append(f'[pin#{label}] is not the PinId of {fq}')
     bad = [v for v in fr.values if compiled.get(v) != mb.compiled.get(v)]
+    pin_errors += check_statuses(doc)
+    if mb.type_env:
+        pin_errors += check_types(doc, mb.type_env)
     return FragmentCheck(fr, bad, pin_errors)
+
+
+# ---------------------------------------------------------------------------
+# Checks beyond PLAN: proof statuses and types
+# ---------------------------------------------------------------------------
+
+def check_statuses(doc) -> list[str]:
+    """Every contract clause must show the status the bootstrap computes
+    (`BOOTSTRAP_PROOF_STATUS`): Glass IR must not claim `Proven` for a
+    clause nothing discharged (spec/01-glass-ir.md §6.2)."""
+    from bootstrap.glass_ir_text import BOOTSTRAP_PROOF_STATUS
+    out = []
+    for d in doc.program.decls:
+        if isinstance(d, A.DeclLet):
+            for c in d.contracts or []:
+                if c.status != BOOTSTRAP_PROOF_STATUS:
+                    out.append(f'{doc.module}.{d.name}: contract {c.kind} shows '
+                               f'{c.status}, the bootstrap computes '
+                               f'{BOOTSTRAP_PROOF_STATUS}')
+    return out
+
+
+def check_types(doc, type_env: dict) -> list[str]:
+    """Each `let`'s type, read back from the text, must be the type the
+    checker inferred (constraints aside: Glass IR shows them as dictionary
+    parameters, which lowering turns back into constraints)."""
+    from bootstrap.typecheck import TypeChecker, Scheme
+    tc = TypeChecker(doc.module, '<glass-ir>')
+    out = []
+    for d in doc.program.decls:
+        if not isinstance(d, A.DeclLet) or d.type_ann is None:
+            continue
+        fq = f'{doc.module}.{d.name}'
+        orig = type_env.get(fq)
+        if orig is None:
+            continue
+        try:
+            got = tc.ast_to_scheme(d.type_ann)
+        except Exception as e:
+            out.append(f'{fq}: type does not read back: {e}')
+            continue
+        a = render_scheme(Scheme(got.vars, got.body))
+        b = render_scheme(Scheme(orig.vars, orig.body))
+        if a != b:
+            out.append(f'{fq}: Glass IR type {a!r}, checker {b!r}')
+    return out
+
+
+def _pin_ref_names(node: Any, out: set | None = None) -> set:
+    out = set() if out is None else out
+    if isinstance(node, A.ExprVar) and node.name.parts[0].startswith('pin#'):
+        out.add(node.name.parts[0])
+    elif isinstance(node, (list, tuple)):
+        for x in node:
+            _pin_ref_names(x, out)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, type):
+        for f in dataclasses.fields(node):
+            if f.name != 'loc':
+                _pin_ref_names(getattr(node, f.name), out)
+    return out

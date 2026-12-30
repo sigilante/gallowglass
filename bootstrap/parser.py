@@ -354,7 +354,13 @@ class Parser:
             self._eat(KIND_PUNCT, ']')
         type_ann = None
         if self._try_eat(KIND_PUNCT, ':'):
+            ann_loc = self._loc()
             type_ann = self._parse_type()
+            if self.glass_ir and _has_constraint(type_ann):
+                raise ParseError(
+                    "Glass IR: a typeclass constraint (C a =>) must be "
+                    "elaborated as a dictionary parameter (d : C a) "
+                    "(spec/01-glass-ir.md §8.3)", ann_loc)
         contracts = []
         while self._check(KIND_PUNCT, '|') and self._check2(KIND_KEYWORD):
             kw = self._peek2().value
@@ -555,7 +561,12 @@ class Parser:
         loc = self._loc()
         self._eat(KIND_KEYWORD, 'instance')
         self._pending_inst_dicts = None
+        head_loc = self._loc()
         constraints = self._parse_class_constraints()
+        if self.glass_ir and constraints and self._pending_inst_dicts is None:
+            raise ParseError(
+                "Glass IR: an instance's constraints must be named "
+                "dictionaries, (d : C a) => (spec/01-glass-ir.md §8.3)", head_loc)
         inst_dicts, self._pending_inst_dicts = self._pending_inst_dicts, None
         class_fq = None
         if self.glass_ir:
@@ -743,7 +754,12 @@ class Parser:
                     self._check2(KIND_PUNCT) and self._peek2().value in ('}', '|')):
                 # Bare row variable
                 break
-            entry_name = self._eat(KIND_PASCAL).value
+            if self.glass_ir:
+                # Rows key effects by short name (typecheck); Glass IR
+                # writes them qualified.
+                entry_name = self._parse_pascal_qual().parts[-1]
+            else:
+                entry_name = self._eat(KIND_PASCAL).value
             type_args = []
             while self._is_atom_type_start() and not self._check(KIND_PUNCT, '}'):
                 type_args.append(self._parse_atom_type())
@@ -1159,6 +1175,8 @@ class Parser:
             return True
         if t.kind == KIND_PUNCT and t.value == '[':
             return True
+        if self.glass_ir and t.kind == KIND_PINLIT:
+            return True
         # Note: '{' is NOT an app arg start. Record literals as args must be
         # parenthesized: f ({x = 1, y = 2}). This prevents match/handle braces
         # from being consumed as record-literal arguments to the scrutinee.
@@ -1364,6 +1382,11 @@ class Parser:
         if t.kind == KIND_OP and t.value == '⊤':
             self._advance()
             return ExprUnit(loc)
+
+        # Glass IR pin reference: pin#h
+        if self.glass_ir and t.kind == KIND_PINLIT:
+            self._advance()
+            return ExprPinRef(t.value, loc)
 
         # Glass IR dictionary projection: d.m
         if (self.glass_ir and t.kind == KIND_SNAKE and self._check2(KIND_PUNCT, '.')
@@ -1649,6 +1672,14 @@ class GirPinDecl:
     name: str
     ty: Any
     loc: Loc
+
+
+def _has_constraint(ty: Any) -> bool:
+    if isinstance(ty, TyConstrained):
+        return True
+    if isinstance(ty, TyForall):
+        return _has_constraint(ty.body)
+    return False
 
 
 def _lower_type_names(ty: Any) -> Any:

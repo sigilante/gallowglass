@@ -345,6 +345,12 @@ class ExprDictArg:
     loc: Loc
 
 @dataclass
+class ExprPinRef:
+    """Glass IR `pin#h`: the value with PinId prefix `pin` (spec/01 §3.4)."""
+    pin: str
+    loc: Loc
+
+@dataclass
 class ExprDictProj:
     """Glass IR `d.m`: method `m` of the dictionary parameter `d`."""
     dict_name: str

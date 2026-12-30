@@ -18,7 +18,12 @@ Public API:
     render_module(resolved, manifest, ...) -> str    # Full module
     render_expr(expr, ...) -> str
     render_pattern(pat) -> str
-    collect_decl_deps / collect_pin_deps / verify_roundtrip — analysis
+    collect_decl_deps / collect_pin_deps / verify_recompile — analysis
+
+The spec-conforming fragment — explicit dictionaries, a hash-resolved pin
+namespace, round-trip checked — is `bootstrap.glass_ir_fragment`; this
+module's renderer is a display rendering of the resolved AST without the
+compiler's elaboration record.
 """
 
 from __future__ import annotations
@@ -362,21 +367,17 @@ def render_decl(decl, module: str, pin_ids: dict | None = None,
         body = '\n'.join(ctors) if ctors else ''
         return f'type {fq}{param_str} =\n{body}'
 
-    if isinstance(decl, ast.DeclClass):
-        fq = f'{module}.{decl.name}'
-        params = ' '.join(decl.params)
-        members = []
-        for m in decl.members:
-            if isinstance(m, ast.ClassMember):
-                members.append(f'  {m.name}')
-            elif isinstance(m, ast.ClassLaw):
-                members.append(f'  {m.name} (default)')
-        return f'class {fq} {params} {{\n' + '\n'.join(members) + '\n}'
-
-    if isinstance(decl, ast.DeclInst):
-        class_name = '.'.join(decl.class_name.parts) if isinstance(decl.class_name, ast.QualName) else str(decl.class_name)
-        type_args = ' '.join(str(a) for a in decl.type_args)
-        return f'instance {class_name} {type_args}'
+    if isinstance(decl, (ast.DeclClass, ast.DeclInst)):
+        # Delegated to the Glass IR printer: member types, defaults and
+        # instance bodies, with the class and type names in the head
+        # written as Gallowglass (they used to print as a Python repr).
+        # Without a compile's ElabLog the dictionaries stay implicit; the
+        # spec-conforming fragment, with explicit dictionaries, is
+        # bootstrap.glass_ir_fragment.
+        from bootstrap.glass_ir_text import Printer
+        qualify_class = (lambda s: s if '.' in s else f'{module}.{s}') \
+            if isinstance(decl, ast.DeclInst) else None
+        return Printer(module, qualify_class=qualify_class).decl(decl)
 
     if isinstance(decl, ast.DeclUse):
         # Not valid in Glass IR — note it as a comment
@@ -590,19 +591,19 @@ def render_scc_group(
 # Round-trip verification
 # ---------------------------------------------------------------------------
 
-def verify_roundtrip(
+def verify_recompile(
     resolved_program,
     compiled: dict,
     module: str,
 ) -> list[tuple[bool, str]]:
-    """Verify the round-trip property for all let declarations in a program.
+    """Check that compiling the same resolved AST again gives the same PLAN.
 
-    Checks that the resolved AST (from which Glass IR is rendered)
-    compiles to the same PLAN output as the original compilation.
-
-    This is the bootstrap-level round-trip: AST → compile → compare.
-    Full Glass IR round-trip (render → parse → compile → compare)
-    requires the self-hosting compiler's Glass IR parser.
+    This is a determinism check on codegen, *not* the Glass IR round trip:
+    it never renders or parses Glass IR, so it cannot detect a renderer
+    that lies.  (It was called `verify_roundtrip` until the real round
+    trip existed.)  The round trip — render, parse in Glass IR mode,
+    recompile, compare — is `bootstrap.glass_ir_roundtrip` (whole
+    modules) and `bootstrap.glass_ir_fragment` (fragments).
 
     Args:
         resolved_program: The resolved Program AST

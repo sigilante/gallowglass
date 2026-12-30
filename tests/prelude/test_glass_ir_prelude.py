@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from bootstrap.build import build_modules
-from bootstrap.glass_ir import render_fragment, verify_roundtrip, collect_pin_deps
+from bootstrap.glass_ir import render_fragment, verify_recompile, collect_pin_deps
 from bootstrap.pin import build_manifest, compute_pin_id
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
@@ -145,14 +145,14 @@ class TestPreludeGlassIR(unittest.TestCase):
     def test_roundtrip_combinators(self):
         """Core.Combinators round-trips correctly."""
         resolved = self.resolved['Core.Combinators']
-        results = verify_roundtrip(resolved, self.compiled, 'Core.Combinators')
+        results = verify_recompile(resolved, self.compiled, 'Core.Combinators')
         for ok, msg in results:
             self.assertTrue(ok, msg)
 
     def test_roundtrip_nat(self):
         """Core.Nat round-trips correctly."""
         resolved = self.resolved['Core.Nat']
-        results = verify_roundtrip(resolved, self.compiled, 'Core.Nat')
+        results = verify_recompile(resolved, self.compiled, 'Core.Nat')
         for ok, msg in results:
             self.assertTrue(ok, msg)
 

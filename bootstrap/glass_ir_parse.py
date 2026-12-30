@@ -125,6 +125,8 @@ def _lower_expr(e: Any, proj: dict, own: dict) -> Any:
                              f'parameter {e.dict_name!r}', e.loc)
         fq = f'{proj[e.dict_name]}.{e.method}'
         return _A.ExprVar(_A.QualName(fq.split('.'), e.loc), e.loc)
+    if isinstance(e, _A.ExprPinRef):
+        return _A.ExprVar(_A.QualName([f'pin#{e.pin}'], e.loc), e.loc)
     if isinstance(e, _A.ExprVar):
         fq = '.'.join(e.name.parts)
         if fq in own:
@@ -193,6 +195,11 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser) -> None:
             members = [_dc.replace(m, body=_lower_expr(m.body, proj, own))
                        for m in d.members]
             d = _dc.replace(d, members=members)
+        if isinstance(d, _A.DeclLet):
+            d = _dc.replace(d, body=_lower_expr(d.body, {}, {}))
+        elif isinstance(d, _A.DeclInst):
+            d = _dc.replace(d, members=[_dc.replace(m, body=_lower_expr(m.body, {}, {}))
+                                        for m in d.members])
         decls.append(d)
     doc.program = Program(decls, doc.program.loc)
 
