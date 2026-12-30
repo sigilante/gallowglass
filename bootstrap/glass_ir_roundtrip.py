@@ -177,6 +177,8 @@ def render_module_document(mb: ModuleBuild) -> str:
     from bootstrap.glass_ir_elab import Elaborator
     elab = Elaborator(mb.compiler, mb.module,
                       {**mb.context['pre_compiled'], **mb.compiled})
+    own_effects = {d.name for d in mb.resolved.decls if isinstance(d, A.DeclEff)}
+    qualify_effect = (lambda n: f'{mb.module}.{n}' if n in own_effects else n)
     body = []
     for d in mb.resolved.decls:
         if isinstance(d, (A.DeclUse, A.DeclExport)):
@@ -185,7 +187,7 @@ def render_module_document(mb: ModuleBuild) -> str:
         if isinstance(d, A.DeclLet) and mb.type_env:
             sch = mb.type_env.get(f'{mb.module}.{d.name}')
             if sch is not None:
-                tt = render_scheme(sch)
+                tt = render_scheme(sch, qualify_effect)
         body.append(pr.decl(elab.decl(d), type_text=tt))
     return '\n'.join(lines) + '\n\n'.join(body) + '\n'
 

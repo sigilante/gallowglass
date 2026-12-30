@@ -534,9 +534,20 @@ recursion. `Compiler.scc_groups` metadata added to codegen. 2 tests.
 
 ### ✅ M17.4 — Round-trip verification
 
-`verify_roundtrip()` recompiles resolved AST and compares PLAN output against
-original compilation. Bootstrap-level round-trip (AST → compile → compare).
-Full Glass IR text round-trip deferred to self-hosting compiler. 4 tests.
+`verify_roundtrip()` recompiled the resolved AST and compared PLAN output; it
+never rendered or parsed Glass IR, so it could not catch a lying renderer. It
+is now `verify_recompile()`, a codegen determinism check. 4 tests.
+
+### ✅ M17.6 — Real Glass IR round trip (2026-12-30)
+
+Glass IR mode in the Python parser (`bootstrap/glass_ir_parse.py`); a printer
+for the resolved AST (`bootstrap/glass_ir_text.py`); dictionary elaboration
+recorded from codegen (`bootstrap/glass_ir_elab.py`); fragments with a
+hash-resolved pin namespace (`bootstrap/glass_ir_fragment.py`). Render →
+parse → compile → byte-identical PLAN for all 8 prelude modules and 37 G3
+fixtures, whole-module and per fragment (195), under Reaver and PLAN v1, with
+mutation tests that must fail. See spec/01-glass-ir.md §6.3a for what is
+checked and what is not. 28 tests in `tests/bootstrap/test_glass_ir_roundtrip.py`.
 
 ### ✅ M17.5 — Prelude Glass IR emission + CI
 
@@ -567,7 +578,8 @@ parameter. When present, `let` declarations render `: Type` annotations.
 
 `Scheme` extended with `constraints` field (previously stripped by `ast_to_scheme`).
 `pp_scheme` renders constraints with `⇒` arrow. Glass IR fragments for constrained
-definitions show their constraints. 7 tests.
+definitions show their constraints. 7 tests. (Since M17.6, spec-conforming
+fragments show the dictionary parameters codegen passes instead.)
 
 ### ✅ M18.4 — Prelude integration + type fixes
 

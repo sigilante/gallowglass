@@ -174,6 +174,8 @@ PinRef        ← PinLit
 
 Pin references appear in expression position wherever a `QualName` or `SnakeName` would appear. They resolve to the pin with the given content hash. In the example in section 2.2, `pin#9c3f81` refers to `Collections.List.map` and `pin#4d7f19` refers to a helper whose name is outside the fragment's budget.
 
+**Bootstrap.** A `PinLit` is a prefix of the PinId. The bootstrap writes 16 hex digits and resolves a prefix in a content-addressed store built from the compiled corpus; a prefix that matches no pin, or more than one, is an error. The PinId is the BLAKE3-256 hash of the value's seed under the Reaver target and the v1 pin hash (SHA-256 of the pin's seed per `seed.md`) under the PLAN v1 target, so the same definition has a different hash in each dialect. A v1 PinId is computed after linking, which evaluates every top-level computation: a binding whose evaluation fails (diverges, or recurses too deep) has no v1 PinId, and its fragment carries no `[PinLit]` label.
+
 ### 3.5 Dictionary Arguments
 
 ```peg
@@ -285,6 +287,15 @@ Rules:
 - When multiple constraints exist, they appear in the order given in the source.
 - Superclass dictionaries are threaded through the primary dictionary. `Ord a` implies `Eq a`; the `Eq` dictionary is extracted from the `Ord` dictionary, not passed separately.
 
+**Bootstrap dictionary ABI.** The Python bootstrap does not pass dictionary records. Glass IR shows what it does pass:
+
+- A constraint is expanded to its superclasses first (`Ord a` becomes `Eq a`, then `Ord a`), and the expansion keeps one entry per *class*: two constraints of the same class share one dictionary (a known limitation, not the semantics above).
+- Each expanded constraint is one `DictType` parameter, named from the class and its type variable (`(eq_a : Core.Nat.Eq a)`), bound by the definition's lambda before the user's parameters, and the body refers to its methods as `eq_a.eq`.
+- At run time one `DictType` is one PLAN parameter *per method* of its class, in the codegen's method order; the superclass is a separate `DictType`, not a projection of the primary one.
+- A constrained instance names its dictionaries in its head: `instance (eq_a : Core.Nat.Eq a) => Core.Nat.Eq Core.List.List { … }`.
+
+Every dictionary in a fragment is one codegen actually chose, recorded while it compiled (`Compiler(record_elaboration=True)`); where the record cannot be written in this syntax, the renderer refuses rather than show something else.
+
 ### 4.2 Implicit Dictionaries to Named Parameters
 
 At call sites, implicit dictionary resolution becomes explicit dictionary passing.
@@ -303,6 +314,10 @@ Rules:
 - The resolved function is referenced by its pin hash or fully qualified name.
 - The resolved dictionary instance is passed as a `DictArg` (`[expr]`).
 - When the dictionary is a composite (e.g., `Ord (List a)` built from `Ord a`), the full construction expression appears inside the brackets.
+
+**Bootstrap.** A dictionary argument names an instance bundle, `[X.inst_C_T]` for the instance of class `C` at type `T` defined in module `X`; it stands for that instance's method globals `X.inst_C_T_m`, one per method of `C` (for a one-method class, `X.inst_C_T` is the method itself). The instance is chosen from the first user argument's type. The bootstrap builds no composite dictionaries, so none appear.
+
+Inside an instance, a reference to one of its own class's methods means that instance's method (codegen binds the class method's name while it compiles the instance); Glass IR writes it as the instance's method global. A class-method name that compiled to some instance's method elsewhere is written as that instance's global too, unless the name is also a real definition of the same value (the `class Add a { add }` beside `let add` pattern, issue #128).
 
 ### 4.3 Use Directives to Fully Qualified Names
 
@@ -515,6 +530,16 @@ Round-trip verification runs in CI on every commit. The process:
 
 Failure in step 4 is a blocking CI error. No code merges with a broken round-trip.
 
+### 6.3a What the Bootstrap Verifies
+
+`tests/bootstrap/test_glass_ir_roundtrip.py`, in the CI harness job, checks the invariant on two corpora: the core prelude (8 modules, compiled in build order) and the Phase G3 fixtures (37 single-module programs), under both the Reaver and the PLAN v1 target.
+
+- **Whole modules** (`bootstrap/glass_ir_roundtrip.py`): each module is rendered as one Glass IR document, parsed in Glass IR mode, recompiled in the context the build compiled it in, and every definition's PLAN is compared.
+- **Fragments** (`bootstrap/glass_ir_fragment.py`): each `let` (a mutually recursive group is one fragment), instance, type, effect and class is rendered as a fragment and recompiled from its text and the pin store alone. Every pin-declared name is bound to the store's value for its hash, so a wrong hash binds a different value. Then: the PLAN of everything the focus defines must be identical; every `[pin#…]` and `@![pin#…]` label must be the PinId of the name it labels; every contract clause must show the status the bootstrap computed (`Deferred(NoSolver)`); and every `let`'s type, read back from the text, must equal the type checker's scheme.
+- **Mutations**: the same tests edit fragments the way a lying renderer would — drop or swap a dictionary, misqualify a name, change a pin hash or a focus label, claim `Proven`, change a type — and use two deliberately broken renderers; each must be rejected.
+
+Not verified: the self-hosting compiler emits no Glass IR; `Trace` and `Pending` values need a VM with snapshots (§9); a stub fragment (§7.4) has no body to compile. Programs outside the two corpora are not checked.
+
 ### 6.4 Scope of the Invariant
 
 The round-trip property covers the **semantic content** of the fragment. It does not cover:
@@ -538,6 +563,8 @@ Glass IR fragments are designed to fit in an LLM's context window. A fragment th
 
 The budget is denominated in tokens. The token count is computed using a reference tokenizer (specified in the compiler configuration). The default budget is 4096 tokens, chosen to fit comfortably in a 8K context window alongside a system prompt and query.
 
+**Bootstrap.** The reference tokenizer is one token per four bytes of UTF-8, rounded up: deterministic, offline, and close to BPE counts for code. The largest prelude or G3 fragment is 256 tokens.
+
 The budget covers the entire fragment: metadata header, pin declarations, and body. It does not count the LLM's system prompt or conversation history -- those are the caller's concern.
 
 ### 7.3 Splitting Strategies
@@ -551,6 +578,8 @@ When a definition exceeds the budget, the renderer splits it into multiple fragm
 3. **Body splitting.** For very large definitions (e.g., a function with many match arms), the body is split at natural boundaries (match arms, let bindings, handler arms). Each split fragment references the others by pin hash.
 
 4. **Type elision.** In extreme cases, type annotations on intermediate let bindings within the body are replaced with `_` (inferred), reducing token count. The round-trip property still holds because the compiler re-infers the same types.
+
+**Bootstrap.** Pin elision is implemented: an over-budget fragment drops its pin declarations and writes `pin#h` in place of each pinned name, resolved through the pin store, and still round-trips. Trace truncation has nothing to truncate in static fragments. Body splitting and type elision are not implemented: a fragment still over budget after pin elision becomes the stub of §7.4.
 
 ### 7.4 Budget Declaration
 
@@ -602,6 +631,8 @@ The following constructs are valid in source mode but invalid (parse errors) in 
 | `export` declarations | No module-level visibility in fragments |
 | `package` declarations | Fragments are package-independent |
 | `macro` declarations | Macros are expanded before Glass IR rendering |
+
+**Bootstrap.** Besides the table above, Glass IR mode rejects a `let` type with a constraint and an instance whose constraints are not named dictionaries. A fragment may carry supporting declarations from other modules (the types, classes and effects its focus needs); each declared name is qualified with its own module. A fragment that uses any effect of its module carries all of that module's `eff` declarations, in source order, because the bootstrap numbers effect operations across the module. Effect names in rows are written qualified and read back by their last component (the type checker keys rows by short name).
 
 ### 8.4 Shared Constructs
 
@@ -817,3 +848,4 @@ The compiler extracted `Core.Text.split "\n" (Core.Text.from_bytes raw)` into a 
 | Issue | Resolution |
 |-------|------------|
 | Initial draft | Document created with full grammar, elaboration rules, semantic types, round-trip specification, context budget system, mode switching rules, debugger integration, and examples |
+| Bootstrap round trip (2026-12-30) | Notes on what the Python bootstrap implements: PinLit prefixes and the two hash regimes (§3.4), the flat dictionary ABI and instance bundles (§4.1, §4.2), what the round trip verifies and on which corpora (§6.3a), the reference tokenizer and pin elision (§7), Glass IR mode restrictions and supporting declarations (§8) |

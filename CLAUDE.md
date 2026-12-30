@@ -213,7 +213,7 @@ Skips are all expected and fall into a small number of categories:
 
 ## Key Invariants to Never Violate
 
-- Glass IR round-trips: a Glass IR fragment must reparse to the same PLAN output.
+- Glass IR round-trips: a Glass IR fragment must reparse to the same PLAN output. Checked by `tests/bootstrap/test_glass_ir_roundtrip.py` on the prelude and the G3 fixtures, under Reaver and PLAN v1, for whole modules and for every fragment (spec/01-glass-ir.md §6.3a); the self-host emits no Glass IR.
 - Abort never appears in an effect row.
 - External effects must be in the row of any function crossing the VM boundary.
 - Canonical SCC ordering is lexicographic by name — any deviation changes PinIds.
