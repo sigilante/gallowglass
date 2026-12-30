@@ -75,7 +75,7 @@ from bootstrap.lexer import lex
 from bootstrap.parser import parse, ParseError
 from bootstrap.scope import resolve, ScopeError, Env
 from bootstrap.typecheck import (
-    TypeChecker, TypecheckError,
+    TypeChecker, TypecheckError, collect_evidence,
     pp_type, pp_scheme,
     TArr, TComp, TRow,
 )
@@ -116,6 +116,12 @@ class PreludeSnapshot:
     class_constraints: dict
     con_info: dict
     manifest: dict                        # for collect_pin_deps lookups
+    # Dictionary evidence priors (#133): class method fq → (class, var),
+    # constrained let fq → its dictionaries, instance → its context.
+    method_class: dict = field(default_factory=dict)
+    class_supers: dict = field(default_factory=dict)
+    constrained: dict = field(default_factory=dict)
+    inst_contexts: dict = field(default_factory=dict)
 
 
 #: One lazily-built prelude per codegen target name.
@@ -127,24 +133,32 @@ def _typecheck_capture(
     prior_te: dict | None = None,
     prior_tc: dict | None = None,
     record_expr_types: bool = False,
-) -> tuple[dict, dict, dict | None]:
-    """Run a TypeChecker and capture both the type_env and the
-    type_constructors registry — the public ``typecheck()`` entry only
-    returns the env. Mirrors ``typecheck_with_types`` for the recording
-    side-table when ``record_expr_types`` is True.
+    prior_method_class: dict | None = None,
+    prior_class_supers: dict | None = None,
+) -> tuple[dict, dict, dict | None, Any]:
+    """Run a TypeChecker and capture the type_env, the type_constructors
+    registry and the dictionary evidence — the public ``typecheck()``
+    entry only returns the env. Mirrors ``typecheck_with_evidence``; the
+    expr_types side-table is recorded when ``record_expr_types`` is True.
     """
     tc = TypeChecker(module, filename)
     if prior_te:
         tc.type_env.update(prior_te)
     if prior_tc:
         tc.type_constructors.update(prior_tc)
+    if prior_method_class:
+        tc.method_class.update(prior_method_class)
+    if prior_class_supers:
+        tc.class_supers.update(prior_class_supers)
     if record_expr_types:
         tc.expr_types = {}
+    tc.obligations = {}
     tc.check(program, env)
     expr_types = None
     if record_expr_types:
         expr_types = {k: tc._zonk(v) for k, v in tc.expr_types.items()}
-    return tc.type_env, tc.type_constructors, expr_types
+    evidence = collect_evidence(tc, prior_method_class, prior_class_supers)
+    return tc.type_env, tc.type_constructors, expr_types, evidence
 
 
 def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
@@ -169,6 +183,10 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
     class_defaults: dict = {}
     class_constraints: dict = {}
     con_info: dict = {}
+    method_class: dict = {}
+    class_supers: dict = {}
+    constrained: dict = {}
+    inst_contexts: dict = {}
 
     for mod_name, src_text in sources:
         filename = f'<{mod_name}>'
@@ -181,13 +199,17 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
 
         # Typecheck — capture both env and constructors so we can thread them
         # into snippet builds.
-        new_te, new_tc, _ = _typecheck_capture(
+        new_te, new_tc, _, evidence = _typecheck_capture(
             resolved, env, mod_name, filename,
             prior_te=type_env,
             prior_tc=type_constructors,
+            prior_method_class=method_class,
+            prior_class_supers=class_supers,
         )
         type_env.update(new_te)
         type_constructors.update(new_tc)
+        method_class.update(evidence.method_class)
+        class_supers.update(evidence.class_supers)
 
         # Codegen — pin-wrap every value so the snippet sees a content-
         # addressed prelude.
@@ -198,6 +220,9 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
             pre_class_defaults=class_defaults,
             pre_class_constraints=class_constraints,
             pre_con_info=con_info,
+            evidence=evidence,
+            pre_constrained=constrained,
+            pre_inst_contexts=inst_contexts,
         )
         compiled = compiler.compile(resolved)
         compiled = {k: P(v) for k, v in compiled.items()}
@@ -205,6 +230,8 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         class_defaults.update(compiler._class_defaults)
         class_constraints.update(compiler._class_constraints)
         con_info.update(compiler.con_info)
+        constrained.update(compiler._constrained_vars)
+        inst_contexts.update(compiler._inst_contexts)
 
     pin_ids = _pin_ids(all_compiled)
     manifest = {'module': 'Core', 'pins': pin_ids}
@@ -220,6 +247,10 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         class_constraints=class_constraints,
         con_info=con_info,
         manifest=manifest,
+        method_class=method_class,
+        class_supers=class_supers,
+        constrained=constrained,
+        inst_contexts=inst_contexts,
     )
 
 
@@ -263,11 +294,13 @@ def _compile_snippet(
     prog = parse(lex(source, filename), filename)
     resolved, env = resolve(prog, module, prelude.module_envs, filename)
 
-    snippet_te, snippet_tc, expr_types = _typecheck_capture(
+    snippet_te, snippet_tc, expr_types, evidence = _typecheck_capture(
         resolved, env, module, filename,
         prior_te=prelude.type_env,
         prior_tc=prelude.type_constructors,
         record_expr_types=True,
+        prior_method_class=prelude.method_class,
+        prior_class_supers=prelude.class_supers,
     )
 
     compiler = Compiler(
@@ -277,6 +310,10 @@ def _compile_snippet(
         pre_class_defaults=prelude.class_defaults,
         pre_class_constraints=prelude.class_constraints,
         pre_con_info=prelude.con_info,
+        expr_types=expr_types,
+        evidence=evidence,
+        pre_constrained=prelude.constrained,
+        pre_inst_contexts=prelude.inst_contexts,
     )
     snippet_compiled_raw = compiler.compile(resolved)
     snippet_compiled = {k: P(v) for k, v in snippet_compiled_raw.items()}

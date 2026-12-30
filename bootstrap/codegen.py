@@ -24,10 +24,30 @@ from bootstrap.ast import (
     ExprPin, ExprOp, ExprUnary, ExprAnn, ExprFix,
     ExprHandle, ExprDo, HandlerReturn, HandlerOp, ExprDictArg,
     PatVar, PatWild, PatCon, PatNat, PatTuple,
-    TyConstrained,
+    TyConstrained, TyVar,
 )
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
 from bootstrap import target as _target
+
+
+def _mono_str(ty: Any) -> str:
+    """A typecheck monotype as text, for diagnostics."""
+    from bootstrap.typecheck import TMeta, TCon, TApp, TArr, TTup, TComp
+    while isinstance(ty, TMeta) and ty.ref is not None:
+        ty = ty.ref
+    if isinstance(ty, TMeta):
+        return f'?{ty.id}'
+    if isinstance(ty, TCon):
+        return ty.name.rsplit('.', 1)[-1]
+    if isinstance(ty, TApp):
+        return f'({_mono_str(ty.fun)} {_mono_str(ty.arg)})'
+    if isinstance(ty, TArr):
+        return f'({_mono_str(ty.dom)} → {_mono_str(ty.cod)})'
+    if isinstance(ty, TTup):
+        return '(' + ', '.join(_mono_str(e) for e in ty.elems) + ')'
+    if isinstance(ty, TComp):
+        return _mono_str(ty.ty)
+    return str(ty)
 
 
 class CodegenError(Exception):
@@ -156,7 +176,7 @@ class Env:
     self_ref_name: str = ''
 
     # Optional: maps local param name → type key string (e.g. "Nat", "Text").
-    # Used by _infer_type_key to determine instance dicts for constrained calls.
+    # Type keys of parameters from the let's annotation (`_compile_lam_as_law`).
     param_types: dict = field(default_factory=dict)
 
     # True iff the next `_compile_expr` call from this Env is the
@@ -245,8 +265,22 @@ class Compiler:
                  pre_con_info: dict | None = None,
                  expr_types: dict | None = None,
                  record_elaboration: bool = False,
-                 explicit_dicts: bool = False):
+                 explicit_dicts: bool = False,
+                 evidence: Any = None,
+                 pre_constrained: dict | None = None,
+                 pre_inst_contexts: dict | None = None,
+                 no_evidence_reason: str = ''):
         self.module = module
+        # Dictionary evidence from the typechecker
+        # (`bootstrap.typecheck.Evidence`, #133): which dictionary each use
+        # of a constrained global or class method takes is read from it,
+        # not guessed.  Constrained code compiled without it is an error;
+        # no_evidence_reason says why there is none (a type error).
+        self.evidence = evidence
+        self.no_evidence_reason = no_evidence_reason
+        # The dictionaries in scope while compiling a constrained let or
+        # instance body: None, or (kind, owner fq, [DictParam]).
+        self._dict_frame: tuple | None = None
         # Glass IR (bootstrap/glass_ir_elab.py): when record_elaboration is
         # set, the compiler records the choices it makes that the source does
         # not show (dictionary parameters and arguments, which global a name
@@ -256,7 +290,6 @@ class Compiler:
         self.elab = ElabLog() if record_elaboration else None
         self.explicit_dicts = explicit_dicts
         # id(expr) -> typecheck monotype, populated by typecheck_with_types.
-        # When present, _infer_type_key prefers this over its surface heuristics.
         self.expr_types: dict | None = expr_types
         # map fq_name → PLAN value (not pinned yet)
         self.compiled: dict[str, Any] = {}
@@ -276,6 +309,12 @@ class Compiler:
         self._class_defaults: dict[str, dict[str, Any]] = {}
         # Constrained lets: fq → [(class_fq, [method_fq, ...])] per constraint
         self._constrained_lets: dict[str, list] = {}
+        # Constrained lets: fq → [(class_fq, type var)], its dictionary
+        # parameters in order (superclass-expanded), across modules.
+        self._constrained_vars: dict[str, list] = dict(pre_constrained or {})
+        # Constrained instances: 'M.inst_C_T' → [(class_fq, type var)], the
+        # dictionaries its methods take first, across modules.
+        self._inst_contexts: dict[str, list] = dict(pre_inst_contexts or {})
         # SCC groups: list of lists of FQ names (multi-member SCCs only)
         self.scc_groups: list[list[str]] = []
         # Register builtin constructors from scope resolver.
@@ -351,6 +390,7 @@ class Compiler:
         Compile a program.  Returns a dict mapping FQ names to PLAN values.
         The values are NOT pinned (caller may pin them).
         """
+        self._ensure_evidence(program)
         # Pass 1: register type declarations (constructors)
         for decl in program.decls:
             if isinstance(decl, DeclType):
@@ -800,14 +840,16 @@ class Compiler:
     def _expand_one_constraint(self, class_fq: str, class_short: str,
                                 type_args: list, expanded: list, seen: set) -> None:
         """Recursively expand one constraint, adding superclasses first."""
-        if class_fq in seen:
+        # One dictionary per class *and* type: `Size a, Size b` are two.
+        key = (class_fq, tuple(self._typearg_key(t) for t in type_args))
+        if key in seen:
             return
         # First, expand superclasses
         if class_fq in self._class_constraints:
             for super_short, super_type_args in self._class_constraints[class_fq]:
                 super_fq = self._resolve_class_fq(super_short)
                 self._expand_one_constraint(super_fq, super_short, type_args, expanded, seen)
-        seen.add(class_fq)
+        seen.add(key)
         expanded.append((class_short, type_args))
 
     def _resolve_class_fq(self, class_short: str) -> str:
@@ -825,6 +867,244 @@ class Compiler:
             if fq.split('.')[-1] == class_short:
                 return fq
         return local_fq
+
+    # -----------------------------------------------------------------------
+    # Dictionary evidence (#133)
+    # -----------------------------------------------------------------------
+    #
+    # The typechecker records, per use of a constrained global or a class
+    # method, the types it is used at (`bootstrap.typecheck.Evidence`).
+    # `_resolve_dict` turns (class, type) into a dictionary:
+    #
+    #   ('param', class, var, names)  a dictionary parameter in scope: the
+    #                           enclosing let's for (class, var), or the
+    #                           enclosing instance's context of that class
+    #   ('inst', class, keys, subs)   an instance's method globals, applied
+    #                           to the dictionaries `subs` its context takes
+    #
+    # and `_dict_values` compiles one to its PLAN values, one per method.
+
+    def _ensure_evidence(self, program: Program) -> None:
+        """Type-check a program with constrained lets that was handed over
+        without evidence, as a single module (no upstream types).  Callers
+        that build several modules pass each one's evidence instead
+        (`bootstrap.build`)."""
+        if (self.evidence is not None or self.explicit_dicts
+                or self.no_evidence_reason):
+            return
+        if not any(isinstance(d, DeclLet) and d.type_ann is not None
+                   and self._extract_constraints(d.type_ann)
+                   for d in program.decls):
+            return
+        from bootstrap.typecheck import typecheck_with_evidence, TypecheckError
+        try:
+            _env, expr_types, self.evidence = typecheck_with_evidence(
+                program, None, self.module)
+            if self.expr_types is None:
+                self.expr_types = expr_types
+        except TypecheckError as e:
+            self.no_evidence_reason = str(e)
+
+    def _no_evidence_suffix(self) -> str:
+        if self.no_evidence_reason:
+            return f', which it could not give: {self.no_evidence_reason}'
+        return (': compile through bootstrap.build, or pass '
+                'typecheck_with_evidence() results as evidence=')
+
+    def _constraint_var(self, class_short: str, type_args: list, decl) -> str:
+        """The type variable a constraint `C v` constrains."""
+        if len(type_args) == 1 and isinstance(type_args[0], TyVar):
+            return str(type_args[0].name)
+        raise CodegenError(
+            f'codegen: constraint {class_short} must name one type variable',
+            getattr(decl, 'loc', None))
+
+    @staticmethod
+    def _dict_param_name(class_fq: str, var: str, method: str) -> str:
+        """A dictionary parameter's binding name; never a source name."""
+        return f'{class_fq}#{var}#{method}'
+
+    def _class_fq_of(self, name: str) -> str:
+        return name if name in self._class_methods else self._resolve_class_fq(name)
+
+    def _resolve_dict(self, class_name: str, ty: Any, loc) -> tuple:
+        """The dictionary for class `class_name` at type `ty` (see above)."""
+        from bootstrap.typecheck import TMeta, TApp
+        class_fq = self._class_fq_of(class_name)
+        class_short = class_fq.split('.')[-1]
+        while isinstance(ty, TMeta) and ty.ref is not None:
+            ty = ty.ref
+        if isinstance(ty, TMeta):
+            frame = self._dict_frame
+            if frame is not None and frame[0] == 'let':
+                own = self.evidence.let_vars.get(frame[1], {})
+                var = next((v for v, m in own.items()
+                            if isinstance(m, TMeta) and m.id == ty.id), None)
+                for cfq, fvar, _methods, names in frame[2]:
+                    if cfq == class_fq and fvar == var:
+                        return ('param', class_fq, fvar, names)
+            elif frame is not None and frame[0] == 'inst':
+                for cfq, fvar, _methods, names in frame[2]:
+                    if cfq == class_fq:
+                        return ('param', class_fq, fvar, names)
+            raise CodegenError(
+                f'codegen: no {class_short} dictionary for a type the program '
+                f'does not fix: add a {class_short} constraint to the '
+                f'enclosing function\'s type', loc)
+        type_key = self._type_to_instance_key(ty)
+        if type_key is None:
+            raise CodegenError(
+                f'codegen: no {class_short} instance for type {_mono_str(ty)}', loc)
+        inst_base, keys = self._instance_keys(class_fq, type_key, loc)
+        subs = []
+        contexts = self._inst_contexts.get(inst_base, [])
+        if contexts:
+            args = []
+            head = ty
+            while isinstance(head, TMeta) and head.ref is not None:
+                head = head.ref
+            while isinstance(head, TApp):
+                args.insert(0, head.arg)
+                head = head.fun
+                while isinstance(head, TMeta) and head.ref is not None:
+                    head = head.ref
+            if not args:
+                raise CodegenError(
+                    f'codegen: instance {class_short} {type_key} takes a '
+                    f'context but {_mono_str(ty)} has no type argument', loc)
+            # `instance Eq a => Eq Result` (prelude/src/Core/Result.gls)
+            # gives every field the one dictionary of its context, so the
+            # type arguments must be one type.  An argument the program
+            # leaves unsolved can be that type; the first solved one
+            # chooses the dictionary.
+            solved = [a for a in args if not isinstance(a, TMeta)]
+            if solved:
+                args = solved
+            if any(a != args[0] for a in args[1:]):
+                raise CodegenError(
+                    f'codegen: instance {class_short} {type_key} assumes its '
+                    f'type arguments are one type, but this use is at '
+                    f'{_mono_str(ty)} (#133)', loc)
+            for cfq, _var in contexts:
+                subs.append(self._resolve_dict(cfq, args[0], loc))
+        return ('inst', class_fq, keys, subs)
+
+    def _instance_keys(self, class_fq: str, type_key: str, loc) -> tuple:
+        """('M.inst_C_T', [the global for each method of C, in order])."""
+        class_short = class_fq.split('.')[-1]
+        methods = self._class_methods.get(class_fq, [class_short])
+        keys = []
+        bases = set()
+        for method_short in methods:
+            inst_method_key = f'{self.module}.inst_{class_short}_{type_key}_{method_short}'
+            inst_dict_key = f'{self.module}.inst_{class_short}_{type_key}'
+            if inst_method_key in self.env.globals:
+                found = inst_method_key
+            elif inst_dict_key in self.env.globals:
+                found = inst_dict_key
+            else:
+                method_suffix = f'.inst_{class_short}_{type_key}_{method_short}'
+                dict_suffix = f'.inst_{class_short}_{type_key}'
+                found = next((k for k in self.env.globals
+                              if k.endswith(method_suffix)), None)
+                if found is None:
+                    found = next(
+                        (k for k in self.env.globals if k.endswith(dict_suffix)
+                         and not k.split('.')[-1].startswith(
+                             'inst_' + class_short + '_' + type_key + '_')),
+                        None)
+            if found is None:
+                raise CodegenError(
+                    f'codegen: no instance {class_short} {type_key} '
+                    f'(looked for {inst_method_key!r} or cross-module equivalent)',
+                    loc)
+            keys.append(found)
+            mod = found.rsplit('.', 1)[0]
+            bases.add(f'{mod}.inst_{class_short}_{type_key}')
+        return (next(iter(bases)) if len(bases) == 1 else '', keys)
+
+    def _dict_values(self, ev: tuple, env: Env, only: int | None = None) -> list:
+        """PLAN values of dictionary `ev`, one per method (or method `only`)."""
+        if ev[0] == 'param':
+            names = ev[3] if only is None else [ev[3][only]]
+            out = []
+            for name in names:
+                if name not in env.locals:
+                    raise CodegenError(
+                        f'codegen: dictionary parameter {name!r} not in scope')
+                out.append(N(env.locals[name]))
+            return out
+        _kind, _class_fq, keys, subs = ev
+        sub_vals = [v for sub in subs for v in self._dict_values(sub, env)]
+        out = []
+        for key in (keys if only is None else [keys[only]]):
+            val = self._compile_global_ref(key, env)
+            for sv in sub_vals:
+                val = A(val, sv) if env.arity == 0 else bapp(val, sv)
+            out.append(val)
+        return out
+
+    def _call_dicts(self, fq: str, expr: Any, loc) -> list:
+        """The dictionaries a use of constrained global `fq` passes."""
+        ob = self.evidence.obligations.get(id(expr)) if self.evidence else None
+        if ob is None or ob[0] != 'call':
+            raise CodegenError(
+                f'codegen: call to constrained {fq!r} needs dictionary '
+                f'evidence from the typechecker' + self._no_evidence_suffix(),
+                loc)
+        sub = ob[1]
+        out = []
+        for class_fq, var in self._constrained_vars[fq]:
+            if var not in sub:
+                raise CodegenError(
+                    f'codegen: {fq!r}: no type for its variable {var!r}', loc)
+            out.append(self._resolve_dict(class_fq, sub[var], loc))
+        return out
+
+    def _method_dict(self, expr: Any) -> tuple | None:
+        """(dictionary, method index) for a class-method use whose
+        dictionary comes from evidence, else None (the use compiles by
+        name: inside an instance body, or without evidence)."""
+        if self.evidence is None:
+            return None
+        if self._dict_frame is not None and self._dict_frame[0] == 'inst':
+            return None
+        ob = self.evidence.obligations.get(id(expr))
+        if ob is None or ob[0] != 'method':
+            return None
+        class_name, ty = ob[1]
+        class_fq = self._class_fq_of(class_name)
+        methods = self._class_methods.get(class_fq, [])
+        short = str(expr.name).split('.')[-1]
+        if short not in methods:
+            return None
+        loc = getattr(expr, 'loc', None)
+        return self._resolve_dict(class_fq, ty, loc), methods.index(short)
+
+    def _evidence_locals(self, expr: Any) -> list:
+        """Dictionary parameters a use reads through its evidence, for
+        lambda lifting's capture analysis."""
+        if self.evidence is None or not isinstance(expr, ExprVar):
+            return []
+        try:
+            fq = str(expr.name)
+            if fq in self._constrained_vars:
+                evs = self._call_dicts(fq, expr, None)
+            else:
+                md = self._method_dict(expr)
+                evs = [md[0]] if md is not None else []
+        except CodegenError:
+            return []     # compiling the use reports it
+        names = []
+        def walk(ev):
+            if ev[0] == 'param':
+                names.extend(ev[3])
+            else:
+                for sub in ev[3]:
+                    walk(sub)
+        for ev in evs:
+            walk(ev)
+        return names
 
     def _compile_inst(self, decl: DeclInst) -> None:
         """Compile instance methods and emit named dict values.
@@ -844,6 +1124,7 @@ class Compiler:
 
         # Compute constraint dict param FQs (empty for unconstrained instances).
         dict_param_fqs: list[str] = []
+        frame = []
         if decl.constraints:
             expanded = self._expand_superclass_constraints(decl.constraints)
             elab_entry = []
@@ -853,10 +1134,34 @@ class Compiler:
                 cmod = cfq.rsplit('.', 1)[0]
                 elab_entry.append((cfq, _type_args,
                                    [f'{cmod}.{m}' for m in constraint_methods]))
-                for m in constraint_methods:
-                    dict_param_fqs.append(f'{cmod}.{m}')
+                var = self._constraint_var(class_short, _type_args, decl)
+                names = [f'{cmod}.{m}' for m in constraint_methods]
+                frame.append((cfq, var, constraint_methods, names))
+                dict_param_fqs.extend(names)
             if self.elab is not None:
                 self.elab.insts[id(decl)] = elab_entry
+            # An instance body binds its context dictionaries by method
+            # name, one per class, and a use site gives every context the
+            # dictionary of one type argument (`_resolve_dict`): both hold
+            # only while the context constrains a single type variable.
+            if len({var for _c, var, _m, _n in frame}) > 1:
+                raise CodegenError(
+                    f'codegen: instance {decl.class_name} {type_key}: a context '
+                    f'over more than one type variable is not supported yet '
+                    f'(#133)', getattr(decl, 'loc', None))
+            self._inst_contexts[f'{self.module}.inst_{decl.class_name}_{type_key}'] = [
+                (cfq, var) for cfq, var, _m, _n in frame]
+        saved_frame = self._dict_frame
+        self._dict_frame = ('inst', f'{self.module}.inst_{decl.class_name}_{type_key}', frame)
+        try:
+            self._compile_inst_members(decl, class_fq, type_key, methods,
+                                       compiled_methods, dict_param_fqs)
+        finally:
+            self._dict_frame = saved_frame
+
+    def _compile_inst_members(self, decl, class_fq, type_key, methods,
+                              compiled_methods, dict_param_fqs) -> None:
+        """The instance's methods and dictionary values (`_compile_inst`)."""
 
         # Determine the class module prefix for binding method FQ names.
         class_module = class_fq.rsplit('.', 1)[0]
@@ -1072,6 +1377,9 @@ class Compiler:
                 method_fqs = [f'{class_module}.{m}' for m in methods]
                 constraint_info.append((class_fq, method_fqs))
             self._constrained_lets[fq] = constraint_info
+            self._constrained_vars[fq] = [
+                (self._resolve_class_fq(c), self._constraint_var(c, a, decl))
+                for c, a in expanded]
         else:
             # Extract param type hints from the type annotation for constrained call-site inference
             param_types = self._extract_param_types(decl.type_ann) if decl.type_ann is not None else None
@@ -1096,19 +1404,29 @@ class Compiler:
         adds Eq method params before Ord method params.
         Inside the body, class method FQ names are bound to their dict params.
         """
+        if self.evidence is None and not self.explicit_dicts:
+            raise CodegenError(
+                f'codegen: constrained {fq!r} needs dictionary evidence from '
+                f'the typechecker' + self._no_evidence_suffix(),
+                getattr(decl, 'loc', None))
         # Expand superclass constraints
         expanded = self._expand_superclass_constraints(constraints)
-        # Collect dict param FQ names (one per method per constraint, in order)
+        # Collect dict param names (one per method per constraint, in order).
+        # Each is keyed by class and type variable, so two dictionaries of
+        # one class do not collide; only the order reaches PLAN.
         dict_param_fqs: list[str] = []
         elab_entry = []
+        frame = []
         for class_short, _type_args in expanded:
             class_fq = self._resolve_class_fq(class_short)
             methods = self._class_methods.get(class_fq, [class_short])
             class_module = class_fq.rsplit('.', 1)[0]
             elab_entry.append((class_fq, _type_args,
                                [f'{class_module}.{m}' for m in methods]))
-            for m in methods:
-                dict_param_fqs.append(f'{class_module}.{m}')
+            var = self._constraint_var(class_short, _type_args, decl)
+            names = [self._dict_param_name(class_fq, var, m) for m in methods]
+            frame.append((class_fq, var, methods, names))
+            dict_param_fqs.extend(names)
         if self.elab is not None:
             self.elab.lets[fq] = elab_entry
 
@@ -1130,7 +1448,11 @@ class Compiler:
 
         body_env.top_of_law = True
         self._seal_self(body_env)
-        body_val = self._compile_expr(body_expr, body_env, fq)
+        saved_frame, self._dict_frame = self._dict_frame, ('let', fq, frame)
+        try:
+            body_val = self._compile_expr(body_expr, body_env, fq)
+        finally:
+            self._dict_frame = saved_frame
         total_arity = len(dict_param_fqs) + len(user_params)
         name_nat = encode_name(decl.name)
         return L(total_arity, name_nat, body_val)
@@ -1278,6 +1600,27 @@ class Compiler:
 
     def _compile_var(self, expr: ExprVar, env: Env) -> Any:
         """Compile a variable reference."""
+        md = self._method_dict(expr)
+        if md is not None:
+            # A class method: its dictionary's method, chosen by type.
+            ev, idx = md
+            if self.elab is not None:
+                self.elab.vars[id(expr)] = ('method', str(expr.name), ev)
+            return self._dict_values(ev, env, only=idx)[0]
+        fq = str(expr.name)
+        if (self.evidence is not None and fq in self._constrained_vars
+                and fq != env.self_ref_name):
+            # A constrained global not in call position: apply it to its
+            # dictionaries here, as `_compile_constrained_app` does.
+            loc = getattr(expr, 'loc', None)
+            val = self._compile_global_ref(fq, env, loc)
+            evs = self._call_dicts(fq, expr, loc)
+            for ev in evs:
+                for dv in self._dict_values(ev, env):
+                    val = A(val, dv) if env.arity == 0 else bapp(val, dv)
+            if self.elab is not None:
+                self.elab.vars[id(expr)] = ('dicts', fq, evs)
+            return val
         val = self._compile_var_inner(expr, env)
         if self.elab is not None:
             fq = str(expr.name)
@@ -1387,7 +1730,7 @@ class Compiler:
                 node = node.fun
         elif isinstance(root, ExprVar):
             root_fq = str(root.name)
-            if root_fq in self._constrained_lets:
+            if root_fq in self._constrained_vars:
                 return self._compile_constrained_app(expr, env, name_hint)
 
         fn_val = self._compile_expr(expr.fun, env)
@@ -1416,66 +1759,17 @@ class Compiler:
         fn_expr = node  # ExprVar(constrained_fn_fq)
         fq = str(fn_expr.name)
 
-        constraint_info = self._constrained_lets[fq]  # [(class_fq, [method_fq, ...])]
-
-        # Infer type key from the first user arg (for instance lookup)
-        type_key = self._infer_type_key(args[0], env) if args else None
-
         # Compile function reference
         fn_val = self._compile_global_ref(fq, env, getattr(expr, 'loc', None))
         result = fn_val
 
-        # Apply dict args (one per method per constraint)
+        # Apply dict args (one per method per constraint), chosen by type.
+        loc = getattr(expr, 'loc', None)
         elab_call = []
-        for class_fq, method_fqs in constraint_info:
-            class_short = class_fq.split('.')[-1]
-            chosen: list[str] = []
-            elab_call.append((class_fq, chosen))
-            if type_key is None:
-                raise CodegenError(
-                    f'codegen: cannot determine instance type for constraint {class_short!r} '
-                    f'at call to {fq!r} — use explicit dict passing',
-                    getattr(expr, 'loc', None),
-                )
-            for method_fq in method_fqs:
-                method_short = method_fq.split('.')[-1]
-                inst_method_key = f'{self.module}.inst_{class_short}_{type_key}_{method_short}'
-                inst_dict_key = f'{self.module}.inst_{class_short}_{type_key}'
-                if inst_method_key in self.env.globals:
-                    dict_val = self._compile_global_ref(inst_method_key, env)
-                    chosen.append(inst_method_key)
-                elif inst_dict_key in self.env.globals:
-                    dict_val = self._compile_global_ref(inst_dict_key, env)
-                    chosen.append(inst_dict_key)
-                else:
-                    # Cross-module fallback: search all globals for any module's
-                    # instance of this class+type combination.
-                    method_suffix = f'.inst_{class_short}_{type_key}_{method_short}'
-                    dict_suffix   = f'.inst_{class_short}_{type_key}'
-                    found_key = next(
-                        (k for k in self.env.globals if k.endswith(method_suffix)),
-                        None,
-                    )
-                    if found_key is None:
-                        found_key = next(
-                            (k for k in self.env.globals if k.endswith(dict_suffix)
-                             and not k.split('.')[-1].startswith('inst_' + class_short + '_' + type_key + '_')),
-                            None,
-                        )
-                    if found_key is not None:
-                        dict_val = self._compile_global_ref(found_key, env)
-                        chosen.append(found_key)
-                    else:
-                        raise CodegenError(
-                            f'codegen: no instance {class_short} {type_key} '
-                            f'(looked for {inst_method_key!r} or cross-module equivalent)',
-                            getattr(expr, 'loc', None),
-                        )
-                if env.arity == 0:
-                    result = A(result, dict_val)
-                else:
-                    result = bapp(result, dict_val)
-
+        for ev in self._call_dicts(fq, fn_expr, loc):
+            for dict_val in self._dict_values(ev, env):
+                result = A(result, dict_val) if env.arity == 0 else bapp(result, dict_val)
+            elab_call.append(ev)
         if self.elab is not None:
             self.elab.calls[id(expr)] = elab_call
 
@@ -1520,12 +1814,57 @@ class Compiler:
                 if dicts_done:
                     raise CodegenError('codegen: [dict] argument after a '
                                        'user argument', a.loc)
-                for key in self._expand_dict_bundle(a):
-                    result = app(result, self._compile_global_ref(key, env, a.loc))
+                for val in self._dict_arg_values(a, env):
+                    result = app(result, val)
             else:
                 dicts_done = True
                 result = app(result, self._compile_expr(a, env))
         return result
+
+    def _dict_arg_values(self, arg: 'ExprDictArg', env: Env) -> list:
+        """The PLAN values, one per method, a `[…]` dictionary argument
+        stands for (Glass IR, explicit_dicts):
+
+          [X.inst_C_T]            the instance's method globals
+          [X.inst_C_T [d1] …]     those, applied to the dictionaries its
+                                  context takes
+          [C#v]                   the enclosing let's parameter for (C, v),
+          [C#]                    or the enclosing instance's context of C
+                                  (`glass_ir_parse` lowers a named `[d]`
+                                  to these; '#' is in no source name)
+        """
+        e = arg.expr
+        subs = []
+        while isinstance(e, ExprApp):
+            if not isinstance(e.arg, ExprDictArg):
+                raise CodegenError('codegen: an instance in a [dict] argument '
+                                   'takes only [dict] arguments', arg.loc)
+            subs.insert(0, e.arg)
+            e = e.fun
+        if isinstance(e, ExprVar) and '#' in str(e.name):
+            if subs:
+                raise CodegenError('codegen: a dictionary parameter takes no '
+                                   '[dict] arguments', arg.loc)
+            class_fq, _, var = str(e.name).partition('#')
+            cmod = class_fq.rsplit('.', 1)[0]
+            out = []
+            for m in self._class_methods.get(class_fq, []):
+                name = (self._dict_param_name(class_fq, var, m) if var
+                        else f'{cmod}.{m}')
+                if name not in env.locals:
+                    raise CodegenError(f'codegen: no dictionary parameter '
+                                       f'{class_fq} {var or "(context)"} in '
+                                       f'scope', arg.loc)
+                out.append(N(env.locals[name]))
+            return out
+        sub_vals = [v for s in subs for v in self._dict_arg_values(s, env)]
+        out = []
+        for key in self._expand_dict_bundle(ExprDictArg(e, arg.loc)):
+            val = self._compile_global_ref(key, env, arg.loc)
+            for sv in sub_vals:
+                val = A(val, sv) if env.arity == 0 else bapp(val, sv)
+            out.append(val)
+        return out
 
     def _expand_dict_bundle(self, arg: 'ExprDictArg') -> list[str]:
         """The method globals a `[X.inst_C_T]` dictionary argument stands for."""
@@ -1585,61 +1924,6 @@ class Compiler:
         if isinstance(ty, TComp):
             # Computation type {row} t — instance lookup uses the value type.
             return self._type_to_instance_key(ty.ty)
-        return None
-
-    def _infer_type_key(self, expr: Any, env: Env) -> str | None:
-        """Determine the type key of an expression for instance lookup.
-
-        Prefers the typecheck-supplied `expr_types` map (populated by
-        `typecheck_with_types` and threaded in via `Compiler.expr_types`) so
-        non-trivial expressions — constructor results, applied combinators,
-        let-bound intermediates — get their real inferred type. Falls back to
-        a small surface-syntax heuristic for cases the typecheck pass either
-        doesn't see (compile-only callers) or didn't resolve to a concrete
-        head.
-
-        Returns None if no concrete head constructor can be determined.
-        """
-        if self.expr_types is not None:
-            ty = self.expr_types.get(id(expr))
-            if ty is not None:
-                key = self._type_to_instance_key(ty)
-                if key is not None:
-                    return key
-        if isinstance(expr, ExprNat):
-            return 'Nat'
-        if isinstance(expr, ExprText):
-            return 'Text'
-        if isinstance(expr, ExprVar):
-            fq = str(expr.name)
-            # Check env.param_types (set from type annotations on outer let declarations)
-            short = fq.split('.')[-1]
-            if short in env.param_types:
-                return env.param_types[short]
-            if fq in env.param_types:
-                return env.param_types[fq]
-            # Check if it's a nullary constructor
-            if fq in self.con_info:
-                return self.con_info[fq].type_name
-            # Check if it's a global with known Nat value
-            val = self.env.globals.get(fq)
-            if val is not None and is_nat(val):
-                return 'Nat'
-        if isinstance(expr, ExprApp):
-            # Constructor application: Cons 1 Nil → type_name of Cons
-            root = expr
-            while isinstance(root, ExprApp):
-                root = root.fun
-            if isinstance(root, ExprVar):
-                root_fq = str(root.name)
-                if root_fq in self.con_info:
-                    return self.con_info[root_fq].type_name
-        if isinstance(expr, ExprAnn):
-            # Explicit type annotation: (expr : Type)
-            from bootstrap.ast import TyCon as AstTyCon
-            if isinstance(expr.ty, AstTyCon):
-                return expr.ty.name
-            return self._infer_type_key(expr.expr, env)
         return None
 
     def _compile_lam(self, expr: ExprLam, env: Env, name_hint: str) -> Any:
@@ -1773,6 +2057,9 @@ class Compiler:
             name = str(expr.name)
             if name in env.locals and name not in bound:
                 found.add(name)
+            for dn in self._evidence_locals(expr):
+                if dn in env.locals and dn not in bound:
+                    found.add(dn)
             # If the name resolves to a _MutualRef in globals, the expression
             # implicitly uses __shared__ (the shared row).  Mark it as free so
             # lambda-lifting captures it correctly.
@@ -4092,11 +4379,15 @@ class ElabLog:
     lets:   fq → [(class_fq, type_args, [method_fq, ...])], the expanded
             constraints of a constrained let, in dict-parameter order.
     insts:  id(DeclInst) → the same, for a constrained instance.
-    calls:  id(ExprApp) → [(class_fq, [chosen global fq, ...])], the
-            dictionaries a constrained call received, per constraint.
+    calls:  id(ExprApp) → [evidence, ...], the dictionaries a constrained
+            call received, one per expanded constraint, in the form
+            `Compiler._resolve_dict` returns.
     vars:   id(ExprVar) → ('self' | 'local' | 'global', name, value), how
             each variable reference compiled (for a global, its key in
-            env.globals and the value it had there).
+            env.globals and the value it had there); ('method', fq,
+            evidence) for a class method whose dictionary was chosen by
+            type; ('dicts', fq, [evidence, ...]) for a constrained global
+            used as a value.
     Class default bodies are compiled with recording off: one AST compiled
     per instance has no single elaboration (glass_ir_elab refuses a default
     that would need one).

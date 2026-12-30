@@ -600,12 +600,15 @@ class GallowglassEvaluator:
         Both maps include the prelude priors merged in, so the
         renderer can resolve types defined in any ``Core.*`` module.
         """
-        type_env, _tc, expr_types = _typecheck_capture(
+        type_env, _tc, expr_types, evidence = _typecheck_capture(
             resolved, env, self.module, filename,
             prior_te=self.prelude.type_env,
             prior_tc=self.prelude.type_constructors,
             record_expr_types=True,
+            prior_method_class=self.prelude.method_class,
+            prior_class_supers=self.prelude.class_supers,
         )
+        self._evidence = evidence
         return type_env, expr_types or {}
 
     def _compile_with_prelude(self, resolved, expr_types: dict) -> tuple:
@@ -627,6 +630,9 @@ class GallowglassEvaluator:
             pre_class_constraints=self.prelude.class_constraints,
             pre_con_info=self.prelude.con_info,
             expr_types=expr_types,
+            evidence=getattr(self, '_evidence', None),
+            pre_constrained=self.prelude.constrained,
+            pre_inst_contexts=self.prelude.inst_contexts,
         )
         compiled = compiler.compile(resolved)
         return compiler, compiled

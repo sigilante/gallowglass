@@ -63,7 +63,6 @@ def value(src, name, prelude=False):
 # What the heuristics got wrong
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_two_constraints_on_one_class_get_two_dictionaries():
     src = CLASSES + '''\
 let second : ∀ a b. Size a => Size b => a → b → Nat = λ x y → size y
@@ -74,7 +73,6 @@ let t2 : Nat = second On 0
     assert value(src, 't2') == 1
 
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_constraints_on_different_variables_take_their_own_instances():
     src = CLASSES + '''\
 let w2 : ∀ a b. Size a => Weight b => a → b → Nat = λ x y → weight y
@@ -83,7 +81,6 @@ let tt : Nat = w2 0 On
     assert value(src, 'tt') == 20
 
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_constrained_variable_need_not_be_the_first_argument():
     src = CLASSES + '''\
 let sz2 : ∀ a. Size a => Nat → a → Nat = λ n x → size x
@@ -92,7 +89,6 @@ let tt : Nat = sz2 0 On
     assert value(src, 'tt') == 2
 
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_constrained_function_passes_its_dictionaries_on():
     src = CLASSES + '''\
 let second : ∀ a b. Size a => Size b => a → b → Nat = λ x y → size y
@@ -102,7 +98,6 @@ let tt : Nat = outer 0 On
     assert value(src, 'tt') == 2
 
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_constrained_instance_receives_its_context():
     src = '''\
 use Core.Nat unqualified { Eq, eq }
@@ -115,7 +110,6 @@ let t2 : Bool = same (Cons 1 Nil) (Cons 2 Nil)
     assert value(src, 't2', prelude=True) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="#133: heuristic dictionary choice")
 def test_single_constraint_passed_on():
     src = CLASSES + '''\
 let m1 : ∀ a. Size a => a → Nat = λ x → size x
@@ -173,3 +167,160 @@ let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
 let tt : Bool = same 4 4
 '''
     assert value(src, 'tt', prelude=True) == 1
+
+
+# ---------------------------------------------------------------------------
+# What evidence makes possible, and what it refuses
+# ---------------------------------------------------------------------------
+
+def test_method_at_a_concrete_type_inside_a_constrained_function():
+    # `size 0` is Size Nat whatever `a` is; the old binding by method name
+    # gave it the `Size a` dictionary.
+    src = CLASSES + '''\
+let fixed : ∀ a. Size a => a → Nat = λ x → size 0
+let tt : Nat = fixed On
+'''
+    assert value(src, 'tt') == 1
+
+
+def test_method_at_a_concrete_type_outside_any_constraint():
+    src = CLASSES + '''\
+let tt : Nat = size On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_function_passed_as_a_value():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let at_on : (Flag → Nat) → Nat = λ f → f On
+let tt : Nat = at_on measure
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_function_from_another_module():
+    lib = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+'''
+    user = '''\
+use Lib unqualified { Flag, On, Off, measure }
+let tt : Nat = measure On
+'''
+    corpus = build_corpus([('Lib', lib), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.tt']) == 2
+
+
+def test_method_sharing_a_name_with_a_top_level_function():
+    # The Core.Nat idiom (`class Add a { add }` beside `let add`, #128):
+    # inside a function constrained by the class the name is the method.
+    src = '''\
+type Flag = | Off | On
+let bump : Nat → Nat = λ n → 7
+class Bump a {
+  bump : a → Nat
+}
+instance Bump Nat {
+  bump = bump
+}
+instance Bump Flag {
+  bump = λ f → 9
+}
+let via : ∀ a. Bump a => a → Nat = λ x → bump x
+let t1 : Nat = via 0
+let t2 : Nat = via On
+'''
+    assert value(src, 't1') == 7
+    assert value(src, 't2') == 9
+
+
+def test_class_default_calling_a_constrained_function():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+class Q a {
+  base : a → Nat
+  extra : a → Nat
+    = λ x → measure On
+}
+instance Q Nat {
+  base = λ x → x
+}
+'''
+    compiled = build(src)
+    assert evaluate(apply(compiled['Test.inst_Q_Nat_extra'], 5)) == 2
+
+
+def test_instance_context_with_unsolved_type_arguments():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Result unqualified { Result, Ok, Err }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let t1 : Bool = same (Ok 1) (Ok 1)
+let t2 : Bool = same (Ok 1) (Ok 2)
+'''
+    assert value(src, 't1', prelude=True) == 1
+    assert value(src, 't2', prelude=True) == 0
+
+
+def _typecheck(src):
+    from bootstrap.lexer import lex
+    from bootstrap.parser import parse
+    from bootstrap.scope import resolve
+    from bootstrap.typecheck import typecheck_with_evidence
+    resolved, env = resolve(parse(lex(src, '<t>'), '<t>'), 'Test', {}, '<t>')
+    return typecheck_with_evidence(resolved, env, 'Test', '<t>')
+
+
+def test_a_constrained_variable_the_body_fixes_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = CLASSES + '''\
+let bad : ∀ a. Size a => a → Nat = λ x → match x { | On → 1 | Off → 0 }
+'''
+    with pytest.raises(TypecheckError, match="'a' of 'bad' is not polymorphic"):
+        _typecheck(src)
+
+
+def test_constrained_variables_the_body_equates_are_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = CLASSES + '''\
+let both : ∀ c. c → c → Nat = λ p q → 0
+let bad : ∀ a b. Size a => Size b => a → b → Nat = λ x y → both x y
+'''
+    with pytest.raises(TypecheckError, match="'a' and 'b' of 'bad' are not independent"):
+        _typecheck(src)
+
+
+def test_ill_typed_constrained_code_reports_the_type_error():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let oops : Nat = measure 0 0
+'''
+    with pytest.raises(CodegenError, match="'Test.measure' needs dictionary "
+                       "evidence .* type error: cannot unify"):
+        build_corpus([('Test', src)])
+
+
+def test_instance_context_over_two_variables_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+type Two a b = | MkTwo a b
+instance Size a, Weight b => Size Two {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(CodegenError, match='more than one type variable'):
+        build(src)
+
+
+def test_instance_assuming_equal_type_arguments_refuses_unequal_ones():
+    from bootstrap.codegen import CodegenError
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Result unqualified { Result, Ok, Err }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let tt : Bool = same (Ok 1) (Err "x")
+'''
+    with pytest.raises(CodegenError, match='assumes its type arguments are one type'):
+        build(src, prelude=True)

@@ -26,7 +26,7 @@ from bootstrap import ast as A
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import resolve
-from bootstrap.typecheck import typecheck_with_types, TypecheckError
+from bootstrap.typecheck import typecheck_with_evidence, TypecheckError
 from bootstrap.codegen import Compiler
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +59,8 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
     compilers: dict = {}
     type_env_acc: dict = {}
     type_cons_acc: dict = {}
+    method_class_acc: dict = {}
+    class_supers_acc: dict = {}
     out: list[ModuleBuild] = []
     for module, text in sources:
         filename = f'<{module}>'
@@ -71,24 +73,38 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
         pre_class_defaults: dict = {}
         pre_class_constraints: dict = {}
         pre_con_info: dict = {}
+        pre_constrained: dict = {}
+        pre_inst_contexts: dict = {}
         for c in compilers.values():
             pre_class_defaults.update(c._class_defaults)
             pre_class_constraints.update(c._class_constraints)
             pre_con_info.update(c.con_info)
+            pre_constrained.update(c._constrained_vars)
+            pre_inst_contexts.update(c._inst_contexts)
+        evidence, no_evidence_reason = None, ''
         try:
-            new_env, expr_types = typecheck_with_types(
+            new_env, expr_types, evidence = typecheck_with_evidence(
                 resolved, env, module, filename,
                 prior_type_env=type_env_acc,
-                prior_type_constructors=type_cons_acc)
+                prior_type_constructors=type_cons_acc,
+                prior_method_class=method_class_acc,
+                prior_class_supers=class_supers_acc)
             type_env_acc = new_env
             type_env = new_env
-        except TypecheckError:
+            method_class_acc.update(evidence.method_class)
+            class_supers_acc.update(evidence.class_supers)
+        except TypecheckError as e:
             expr_types, type_env = None, None
+            no_evidence_reason = str(e)
         context = dict(pre_compiled=dict(all_compiled),
                        pre_class_methods=pre_class_methods,
                        pre_class_defaults=pre_class_defaults,
                        pre_class_constraints=pre_class_constraints,
-                       pre_con_info=pre_con_info)
+                       pre_con_info=pre_con_info,
+                       evidence=evidence,
+                       pre_constrained=pre_constrained,
+                       pre_inst_contexts=pre_inst_contexts,
+                       no_evidence_reason=no_evidence_reason)
         compiler = Compiler(module=module, expr_types=expr_types,
                             record_elaboration=True, **context)
         compiled = compiler.compile(resolved)
@@ -242,7 +258,10 @@ def roundtrip_module(mb: ModuleBuild,
                               'slots')
              or misqualified(doc.written_names, mb))
     try:
-        compiler = Compiler(module=mb.module, explicit_dicts=True, **mb.context)
+        # The parsed text shows every dictionary; the build's evidence is
+        # about the source AST's nodes, not these.
+        context = dict(mb.context, evidence=None, no_evidence_reason='')
+        compiler = Compiler(module=mb.module, explicit_dicts=True, **context)
         new = compiler.compile(doc.program)
     except Exception as e:
         return RoundTrip(mb.module, text, diff, [],
