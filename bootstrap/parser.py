@@ -53,6 +53,11 @@ class Parser:
         # instance whose constraints are named dictionaries (Glass IR).
         self.gir_inst_dicts: dict[int, tuple] = {}
         self._pending_inst_dicts: list | None = None
+        # Glass IR: the module each top-level declaration belongs to
+        # (id(decl) → module).  A fragment carries supporting declarations
+        # from other modules (the types, effects and classes its focus needs).
+        self.decl_modules: dict[int, str] = {}
+        self._decl_module: str | None = None
         # When True, _is_app_arg_start refuses TSnake tokens followed by ':'
         # to prevent default expressions from consuming the next class member.
         self._in_class_default = False
@@ -170,10 +175,12 @@ class Parser:
                 f"Glass IR: declared name '{qn.parts[0]}' must be fully "
                 f"qualified", loc)
         module, short = '.'.join(qn.parts[:-1]), qn.parts[-1]
-        if self.gir_module is not None and module != self.gir_module:
+        if self._decl_module is None:
+            self._decl_module = module
+        elif module != self._decl_module:
             raise ParseError(
                 f"Glass IR: '{'.'.join(qn.parts)}' is not in module "
-                f"'{self.gir_module}'", loc)
+                f"'{self._decl_module}' like the declaration it is part of", loc)
         return short
 
     def _parse_gir_pin_decl(self) -> 'GirPinDecl':
@@ -225,7 +232,11 @@ class Parser:
         loc = self._loc()
         decls = []
         while not self._at_end():
-            decls.append(self._parse_top_decl())
+            self._decl_module = None
+            d = self._parse_top_decl()
+            if self.glass_ir:
+                self.decl_modules[id(d)] = self._decl_module or self.gir_module
+            decls.append(d)
         return Program(decls, loc)
 
     def _parse_top_decl(self) -> Any:

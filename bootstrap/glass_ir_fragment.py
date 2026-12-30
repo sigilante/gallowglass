@@ -1,0 +1,427 @@
+"""
+Glass IR fragments (spec/01-glass-ir.md §2, §3.2, §6) and their round trip.
+
+A fragment shows one definition — a `let`, a mutually recursive group of
+lets, an instance, a type, an effect or a class — with everything needed to
+compile it again and nothing else:
+
+    -- Snapshot: pin#<focus hash>
+    -- Source: <focus QualName>:<line>:<col>
+    -- Budget: <n> tokens
+
+    @![pin#<hash>] Q.name : τ            ← one per global value the focus uses
+    …
+    type / eff / class declarations       ← those its constructors, operations,
+    …                                       dictionaries or instance need
+    <the focus, elaborated>
+
+Pins are written as 16-hex-digit prefixes of the PinId (the BLAKE3-256 hash
+of the value's seed under Reaver, the v1 pin hash under PLAN v1), resolved
+in a `PinStore` built from the corpus.  Recompiling a fragment binds every
+pin-declared name to the store's value *for that hash*, so a wrong hash
+binds a different value and the recompiled PLAN differs.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+from bootstrap import ast as A
+from bootstrap.codegen import Compiler
+from bootstrap.glass_ir_elab import Elaborator, ElaboratedLet, GirInstance, qualifiers
+from bootstrap.glass_ir_text import Printer, render_scheme
+
+PIN_PREFIX = 16          # hex digits shown for a PinId
+DEFAULT_BUDGET = 4096    # tokens (spec/01-glass-ir.md §7.2)
+
+
+def count_tokens(text: str) -> int:
+    """The reference token count of spec/01-glass-ir.md §7.2: one token per
+    four bytes of UTF-8, rounded up.  Deterministic and offline; close to
+    BPE counts for code, and never below them by much."""
+    return math.ceil(len(text.encode('utf-8')) / 4)
+
+
+# ---------------------------------------------------------------------------
+# Pin store
+# ---------------------------------------------------------------------------
+
+class PinStore:
+    """Content-addressed values: PinId (hex) ↔ PLAN value, plus the name
+    each value had in the corpus."""
+
+    def __init__(self, values: dict[str, Any]):
+        from bootstrap import pin as _pin
+        self.unhashable: dict[str, str] = {}   # fq → why it has no PinId
+        self.by_name: dict[str, str] = self._ids(_pin, dict(values))
+        self.values: dict[str, Any] = {}
+        for fq, h in self.by_name.items():
+            self.values.setdefault(h, values[fq])
+
+    def _ids(self, _pin, values: dict) -> dict[str, str]:
+        """PinIds of `values`.  Under PLAN v1 a PinId is computed after
+        linking, which evaluates every top-level computation
+        (bootstrap/pin.py); a binding whose evaluation fails has no v1
+        PinId.  It is recorded in `unhashable` and left out of the link."""
+        from bootstrap import target
+        if target.current().name != 'v1':
+            return _pin.pin_ids(values)
+        from marduk.v1 import jets as v1jets
+        if not v1jets._REGISTRY:
+            v1jets.install_intrinsic_jets()
+        while True:
+            try:
+                return _pin.pin_ids(values)
+            except Exception as e:
+                fq = str(e).split(':', 1)[0]
+                if fq not in values:
+                    raise
+                self.unhashable[fq] = f'{type(e).__name__}: {e}'
+                del values[fq]
+
+    def hash_of(self, fq: str) -> str:
+        return self.by_name[fq]
+
+    def resolve(self, prefix: str) -> tuple[str, Any]:
+        """The (full hash, value) a hash prefix names; it must be unique."""
+        hits = [h for h in self.values if h.startswith(prefix.lower())]
+        if len(hits) != 1:
+            raise KeyError(f'pin#{prefix}: {len(hits)} pins match')
+        return hits[0], self.values[hits[0]]
+
+
+# ---------------------------------------------------------------------------
+# What a declaration refers to
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Refs:
+    values: set = field(default_factory=set)        # global value FQs
+    constructors: set = field(default_factory=set)  # constructor FQs
+    ops: set = field(default_factory=set)           # effect op FQs
+    classes: set = field(default_factory=set)       # class FQs
+    bundles: set = field(default_factory=set)       # X.inst_C_T
+
+
+def collect_refs(node: Any, refs: Refs) -> Refs:
+    if isinstance(node, A.ExprVar):
+        refs.values.add('.'.join(node.name.parts))
+    elif isinstance(node, A.ExprDictArg):
+        if isinstance(node.expr, A.ExprVar):
+            refs.bundles.add('.'.join(node.expr.name.parts))
+        return refs
+    elif isinstance(node, A.PatCon):
+        refs.constructors.add('.'.join(node.name.parts))
+    elif isinstance(node, A.HandlerOp):
+        refs.ops.add(node.op_name)
+    elif isinstance(node, A.TyDict):
+        refs.classes.add(node.class_name)
+    if isinstance(node, (list, tuple)):
+        for x in node:
+            collect_refs(x, refs)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, type):
+        for f in dataclasses.fields(node):
+            if f.name != 'loc':
+                collect_refs(getattr(node, f.name), refs)
+    return refs
+
+
+# ---------------------------------------------------------------------------
+# Fragments
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Fragment:
+    focus: str                 # FQ of the focus (first member for a group)
+    module: str
+    text: str
+    values: list[str]          # FQs whose PLAN the focus produces
+
+
+class FragmentRenderer:
+    """Renders the fragments of a corpus (glass_ir_roundtrip.build_corpus)."""
+
+    def __init__(self, corpus: list, store: PinStore, budget: int = DEFAULT_BUDGET):
+        self.corpus = corpus
+        self.store = store
+        self.budget = budget
+        self.by_module = {mb.module: mb for mb in corpus}
+        # every declaration of the corpus, by what it declares
+        self.type_of_con: dict[str, tuple[str, Any]] = {}
+        self.eff_of_op: dict[str, tuple[str, Any]] = {}
+        self.class_decl: dict[str, tuple[str, Any]] = {}
+        self.ext_of_name: dict[str, tuple[str, Any]] = {}
+        for mb in corpus:
+            for d in mb.resolved.decls:
+                if isinstance(d, A.DeclType):
+                    for c in d.constructors:
+                        self.type_of_con[f'{mb.module}.{c.name}'] = (mb.module, d)
+                elif isinstance(d, A.DeclEff):
+                    for o in d.ops:
+                        self.eff_of_op[f'{mb.module}.{d.name}.{o.name}'] = (mb.module, d)
+                elif isinstance(d, A.DeclClass):
+                    self.class_decl[f'{mb.module}.{d.name}'] = (mb.module, d)
+        self.type_env: dict = {}
+        for mb in corpus:
+            if mb.type_env:
+                self.type_env.update(mb.type_env)
+
+    # -- the units ------------------------------------------------------------
+
+    def units(self, mb) -> list[tuple[str, list]]:
+        """(focus FQ, declarations) for each fragment of a module."""
+        groups = {fq: g for g in mb.compiler.scc_groups for fq in g}
+        out, seen = [], set()
+        for d in mb.resolved.decls:
+            if isinstance(d, A.DeclLet):
+                fq = f'{mb.module}.{d.name}'
+                if fq in seen:
+                    continue
+                if fq in groups:
+                    names = groups[fq]
+                    members = [x for x in mb.resolved.decls
+                               if isinstance(x, A.DeclLet) and f'{mb.module}.{x.name}' in names]
+                    seen.update(names)
+                    out.append((fq, members))
+                else:
+                    seen.add(fq)
+                    out.append((fq, [d]))
+            elif isinstance(d, A.DeclInst):
+                out.append((self._inst_bundle(mb, d), [d]))
+            elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass, A.DeclExt)):
+                name = getattr(d, 'name', None) or '.'.join(d.module_path)
+                out.append((f'{mb.module}.{name}', [d]))
+        return out
+
+    def _inst_bundle(self, mb, d) -> str:
+        tk = mb.compiler._typearg_key(d.type_args[0]) if d.type_args else 'Unknown'
+        return f'{mb.module}.inst_{d.class_name}_{tk}'
+
+    # -- values a unit produces -------------------------------------------------
+
+    def unit_values(self, mb, decls: list) -> list[str]:
+        out = []
+        for d in decls:
+            if isinstance(d, A.DeclLet):
+                out.append(f'{mb.module}.{d.name}')
+            elif isinstance(d, A.DeclInst):
+                b = self._inst_bundle(mb, d)
+                out += sorted(k for k in mb.compiled if k == b or k.startswith(b + '_'))
+            elif isinstance(d, A.DeclType):
+                out += [f'{mb.module}.{c.name}' for c in d.constructors
+                        if f'{mb.module}.{c.name}' in mb.compiled]
+            elif isinstance(d, A.DeclEff):
+                out += [f'{mb.module}.{d.name}.{o.name}' for o in d.ops]
+        return out
+
+    # -- rendering ------------------------------------------------------------
+
+    def render(self, mb, focus: str, decls: list) -> Fragment:
+        qt, qc = qualifiers(mb.module, mb.scope_env)
+        pr = Printer(mb.module, qualify_type=qt, qualify_class=qc)
+        defined = {**mb.context['pre_compiled'], **mb.compiled}
+        elab = Elaborator(mb.compiler, mb.module, defined)
+        eds = [elab.decl(d) for d in decls]
+        own = set(self.unit_values(mb, decls))
+
+        refs = Refs()
+        for ed in eds:
+            collect_refs(ed, refs)
+            for g in getattr(ed, 'dicts', []) or []:
+                refs.classes.add(g.class_fq)
+        # instance: its class (and the defaults it may compile)
+        support: list[tuple[str, Any]] = []
+        for d in decls:
+            if isinstance(d, A.DeclInst):
+                refs.classes.add(mb.compiler._resolve_class_fq(d.class_name))
+            if isinstance(d, (A.DeclInst, A.DeclLet)):
+                for c, _args in getattr(d, 'constraints', []) or []:
+                    refs.classes.add(mb.compiler._resolve_class_fq(c))
+        for b in refs.bundles:
+            short = b.rsplit('.', 1)[1].split('_')
+            refs.classes.add(mb.compiler._resolve_class_fq(short[1]))
+            for k in defined:
+                if k == b or k.startswith(b + '_'):
+                    refs.values.add(k)
+        # superclasses, and what class defaults refer to
+        todo = list(refs.classes)
+        while todo:
+            cfq = todo.pop()
+            if cfq not in self.class_decl:
+                continue
+            _m, cd = self.class_decl[cfq]
+            for sup, _a in cd.constraints or []:
+                sfq = self._class_fq(_m, sup)
+                if sfq not in refs.classes:
+                    refs.classes.add(sfq)
+                    todo.append(sfq)
+            if any(isinstance(d, A.DeclInst) for d in decls):
+                for m in cd.members:
+                    if isinstance(m, A.ClassMember) and m.default is not None:
+                        collect_refs(m.default, refs)
+        # types of constructors used, effects of ops used
+        type_decls, eff_decls, class_decls = {}, {}, {}
+        for c in refs.constructors | {v for v in refs.values if v in self.type_of_con}:
+            if c in self.type_of_con:
+                m, d = self.type_of_con[c]
+                type_decls[(m, d.name)] = (m, d)
+        uses_ops = bool(refs.ops) or any(v in self.eff_of_op for v in refs.values)
+        if uses_ops:
+            for d2 in mb.resolved.decls:          # all, in order: op tags are
+                if isinstance(d2, A.DeclEff):     # numbered across the module
+                    eff_decls[(mb.module, d2.name)] = (mb.module, d2)
+        for cfq in refs.classes:
+            if cfq in self.class_decl:
+                class_decls[cfq] = self.class_decl[cfq]
+        # the focus's own declarations are not support
+        for d in decls:
+            if isinstance(d, A.DeclType):
+                type_decls.pop((mb.module, d.name), None)
+            if isinstance(d, A.DeclEff):
+                eff_decls.pop((mb.module, d.name), None)
+            if isinstance(d, A.DeclClass):
+                class_decls.pop(f'{mb.module}.{d.name}', None)
+
+        # pin section: global values used (not locals, not the focus itself,
+        # not constructors or ops whose declarations are included)
+        covered = set()
+        for (m, d) in type_decls.values():
+            covered |= {f'{m}.{c.name}' for c in d.constructors}
+        for (m, d) in eff_decls.values():
+            covered |= {f'{m}.{d.name}.{o.name}' for o in d.ops}
+        pins = sorted(v for v in refs.values
+                      if v in defined and v not in own and v not in covered
+                      and v in self.store.by_name)
+
+        lines = []
+        focus_hash = self._focus_hash(mb, decls, own)
+        loc = getattr(decls[0], 'loc', None)
+        lines.append(f'-- Snapshot: pin#{focus_hash[:PIN_PREFIX]}')
+        lines.append(f'-- Source: {focus}:{getattr(loc, "line", 1)}:{getattr(loc, "col", 1)}')
+        lines.append(f'-- Budget: {self.budget} tokens')
+        lines.append('')
+        for v in pins:
+            h = self.store.hash_of(v)[:PIN_PREFIX]
+            sch = self.type_env.get(v)
+            ty = f' : {render_scheme(sch)}' if sch is not None else ''
+            lines.append(f'@![pin#{h}] {v}{ty}')
+        if pins:
+            lines.append('')
+        support_text = []
+        for (m, d) in list(type_decls.values()) + list(eff_decls.values()) + list(class_decls.values()):
+            spr = pr if m == mb.module else Printer(m, *qualifiers(m, self.by_module[m].scope_env))
+            support_text.append(spr.decl(d))
+        body_text = []
+        for d, ed in zip(decls, eds):
+            tt = None
+            pin = None
+            if isinstance(d, A.DeclLet):
+                fq = f'{mb.module}.{d.name}'
+                sch = self.type_env.get(fq)
+                tt = render_scheme(sch) if sch is not None else None
+                if fq in self.store.by_name:
+                    pin = self.store.hash_of(fq)[:PIN_PREFIX]
+            body_text.append(pr.decl(ed, type_text=tt, pin=pin))
+        text = '\n'.join(lines) + '\n'
+        if support_text:
+            text += '\n\n'.join(support_text) + '\n\n'
+        text += '\n\n'.join(body_text) + '\n'
+        return Fragment(focus, mb.module, text, sorted(own))
+
+    def _class_fq(self, module: str, short: str) -> str:
+        local = f'{module}.{short}'
+        if local in self.class_decl:
+            return local
+        for fq in self.class_decl:
+            if fq.rsplit('.', 1)[-1] == short:
+                return fq
+        return local
+
+    def _focus_hash(self, mb, decls, own) -> str:
+        for v in sorted(own):
+            if v in self.store.by_name:
+                return self.store.hash_of(v)
+        import hashlib
+        txt = '\n'.join(Printer(mb.module).decl(d) if not isinstance(d, A.DeclExt)
+                        else repr(d) for d in decls)
+        return hashlib.sha256(txt.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Fragment round trip
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FragmentCheck:
+    fragment: Fragment
+    plan_differences: list[str]
+    pin_errors: list[str]
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and not self.plan_differences and not self.pin_errors
+
+
+def compile_fragment(text: str, store: PinStore) -> tuple[dict, list[str], Any]:
+    """Compile a fragment from its text and the pin store alone.
+
+    Returns (compiled values, pin errors, parsed document).  Every
+    `@![pin#h] Q.name` binds Q.name to the store's value for `h`; a label
+    that is not the PinId of the value the corpus gave `Q.name` is a pin
+    error (checked against the store's name table).
+    """
+    from bootstrap.glass_ir_parse import parse_glass_ir
+    doc = parse_glass_ir(text, f'<fragment {text.splitlines()[1][11:]}>')
+    pin_errors = []
+    pre: dict[str, Any] = {}
+    for p in doc.pins:
+        try:
+            full, val = store.resolve(p.pin)
+        except KeyError as e:
+            pin_errors.append(str(e))
+            continue
+        if store.by_name.get(p.name, '').startswith(p.pin.lower()) is False:
+            pin_errors.append(f'pin#{p.pin} is not the PinId of {p.name}')
+        pre[p.name] = val
+    # supporting declarations from other modules: compile them in their own
+    # module, for their constructors, class tables and values
+    by_mod: dict[str, list] = {}
+    for d in doc.program.decls:
+        by_mod.setdefault(doc.decl_modules.get(id(d), doc.module), []).append(d)
+    class_methods: dict = {}
+    defaults: dict = {}
+    constraints: dict = {}
+    con_info: dict = {}
+    for m, ds in by_mod.items():
+        if m == doc.module:
+            continue
+        c = Compiler(module=m, explicit_dicts=True, pre_compiled=dict(pre))
+        pre.update(c.compile(A.Program(ds, doc.program.loc)))
+        for cfq, methods in c._class_methods.items():
+            mod = cfq.rsplit('.', 1)[0]
+            class_methods[cfq] = {f'{mod}.{x}' for x in methods}
+        defaults.update(c._class_defaults)
+        constraints.update(c._class_constraints)
+        con_info.update(c.con_info)
+    home = Compiler(module=doc.module, explicit_dicts=True, pre_compiled=pre,
+                    pre_class_methods=class_methods, pre_class_defaults=defaults,
+                    pre_class_constraints=constraints, pre_con_info=con_info)
+    compiled = home.compile(A.Program(by_mod.get(doc.module, []), doc.program.loc))
+    return compiled, pin_errors, doc
+
+
+def check_fragment(fr: Fragment, mb, store: PinStore) -> FragmentCheck:
+    try:
+        compiled, pin_errors, doc = compile_fragment(fr.text, store)
+    except Exception as e:
+        return FragmentCheck(fr, [], [], f'{type(e).__name__}: {e}')
+    for name, label in doc.pin_labels.items():
+        fq = f'{doc.module}.{name}'
+        if not store.by_name.get(fq, '').startswith(label.lower()):
+            pin_errors.append(f'[pin#{label}] is not the PinId of {fq}')
+    bad = [v for v in fr.values if compiled.get(v) != mb.compiled.get(v)]
+    return FragmentCheck(fr, bad, pin_errors)

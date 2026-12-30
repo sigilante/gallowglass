@@ -47,6 +47,7 @@ class GlassIRDocument:
     program: Program                      # resolved form, no pin decls
     pins: list[GirPinDecl] = field(default_factory=list)
     pin_labels: dict[str, str] = field(default_factory=dict)  # let short name → hex
+    decl_modules: dict = field(default_factory=dict)          # id(decl) → module
 
 
 def is_glass_ir(text: str) -> bool:
@@ -85,6 +86,8 @@ def parse_glass_ir(text: str, filename: str = '<glass-ir>') -> GlassIRDocument:
     doc = GlassIRDocument(meta, module, Program(decls, prog.loc), pins,
                           dict(parser.pin_labels))
     lower_dictionaries(doc, parser)
+    doc.decl_modules = {id(new): parser.decl_modules.get(id(old), module)
+                        for old, new in zip(decls, doc.program.decls)}
     return doc
 
 
@@ -185,7 +188,7 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser) -> None:
             proj = {name: cfq.rsplit('.', 1)[0] for name, cfq, _args in dicts}
             cmod = class_fq.rsplit('.', 1)[0]
             type_key = _type_key(d.type_args[0]) if d.type_args else 'Unknown'
-            bundle = f'{doc.module}.inst_{d.class_name}_{type_key}'
+            bundle = f'{parser.decl_modules.get(id(d), doc.module)}.inst_{d.class_name}_{type_key}'
             own = {f'{bundle}_{m.name}': f'{cmod}.{m.name}' for m in d.members}
             members = [_dc.replace(m, body=_lower_expr(m.body, proj, own))
                        for m in d.members]
