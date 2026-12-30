@@ -85,7 +85,7 @@ from bootstrap.glass_ir import (
     collect_pin_deps,
 )
 from bootstrap.pin import pin_ids as _pin_ids
-from dev.harness.plan import P
+from dev.harness.plan import P, is_nat
 from bootstrap.ide import type_at_position
 from bootstrap.build import PRELUDE_MODULES, BuildError
 
@@ -225,7 +225,10 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
             pre_inst_contexts=inst_contexts,
         )
         compiled = compiler.compile(resolved)
-        compiled = {k: P(v) for k, v in compiled.items()}
+        # Pin every value but a bare nat: a nullary constructor is a nat,
+        # and downstream code that matches on it must see the nat, not a
+        # pin of it (AUDIT.md D15).
+        compiled = {k: v if is_nat(v) else P(v) for k, v in compiled.items()}
         all_compiled.update(compiled)
         class_defaults.update(compiler._class_defaults)
         class_constraints.update(compiler._class_constraints)

@@ -508,3 +508,94 @@ let tt : Nat = m1 0
 '''
     corpus = build_corpus([('A', lib % (1, 'm1')), ('Test', own)])
     assert evaluate(corpus[-1].compiled['Test.tt']) == 1
+
+
+# ---------------------------------------------------------------------------
+# Cases the pre-merge review found (Witchhunter)
+# ---------------------------------------------------------------------------
+
+_A = '''type Flag = | Off | On
+class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+'''
+_B = 'type Flag = | Lo | Hi\n'
+_D = '''use A unqualified { Size, size, Flag }
+instance Size Flag {
+  size = λ f → 2
+}
+'''
+_E = '''use A unqualified { Size, size }
+use B unqualified { Flag, Lo, Hi }
+instance Size Flag {
+  size = λ f → 33
+}
+'''
+_C = '''use A unqualified { Size, size, On }
+use B unqualified { Hi }
+use D
+use E
+let t1 : Nat = size On
+let t2 : Nat = size Hi
+let ms : ∀ a. Size a => a → Nat = λ x → size x
+let t3 : Nat = ms Hi
+let t4 : Nat = ms On
+'''
+
+
+@pytest.mark.parametrize('order', [['D', 'E'], ['E', 'D']])
+def test_orphan_instances_for_same_named_types(order):
+    mods = {'D': _D, 'E': _E}
+    corpus = build_corpus([('A', _A), ('B', _B)] + [(m, mods[m]) for m in order]
+                          + [('C', _C)])
+    got = {k: evaluate(corpus[-1].compiled[f'C.{k}']) for k in ['t1', 't2', 't3', 't4']}
+    assert got == {'t1': 2, 't2': 33, 't3': 33, 't4': 2}
+
+
+def test_orphan_instance_for_another_type_is_not_taken():
+    from bootstrap.codegen import CodegenError
+    user = '''use A unqualified { Size, size, On }
+use E
+let t1 : Nat = size On
+'''
+    with pytest.raises(CodegenError, match='no instance Size Flag'):
+        build_corpus([('A', _A), ('B', _B), ('E', _E), ('C', user)])
+
+
+def test_instance_of_a_user_class_for_an_imported_type():
+    src = '''\
+use Core.List unqualified { List, Nil, Cons }
+use Core.Option unqualified { Option, Some, None }
+class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+instance Size List {
+  size = λ l → match l { | Nil → 0 | Cons h t → 5 }
+}
+instance Size Option {
+  size = λ o → match o { | None → 0 | Some v → 6 }
+}
+let ff : ∀ a. Size a => a → Nat = λ x → size x
+let t1 : Nat = ff (Cons 1 Nil)
+let t2 : Nat = ff 0
+let t3 : Nat = ff (Some 1)
+'''
+    assert [value(src, t, prelude=True) for t in ['t1', 't2', 't3']] == [5, 1, 6]
+
+
+def test_kernel_class_method_on_prelude_lists():
+    # The kernel's prelude used to pin nullary constructors (AUDIT D15).
+    from bootstrap.jupyter_kernel import GallowglassEvaluator
+    ev = GallowglassEvaluator()
+    for cell in ['use Core.List unqualified { List, Nil, Cons }',
+                 'use Core.Nat unqualified { Eq, eq }']:
+        assert ev.eval_cell(cell).error is None
+    assert ev.eval_cell('match Nil { | Nil → 7 | Cons _ _ → 8 }').value_text == '7'
+    assert ev.eval_cell('eq (Cons 1 Nil) (Cons 1 Nil)').value_text == 'True'
+    assert ev.eval_cell('eq (Cons 1 Nil) (Cons 2 Nil)').value_text == 'False'

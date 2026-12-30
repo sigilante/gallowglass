@@ -36,11 +36,20 @@ def _mono_str(ty: Any) -> str:
     while isinstance(ty, TMeta) and ty.ref is not None:
         ty = ty.ref
     if isinstance(ty, TMeta):
-        return f'?{ty.id}'
+        return '_'                       # a type the program leaves open
     if isinstance(ty, TCon):
         return ty.name.rsplit('.', 1)[-1]
     if isinstance(ty, TApp):
-        return f'({_mono_str(ty.fun)} {_mono_str(ty.arg)})'
+        args = []
+        while isinstance(ty, TApp):
+            args.insert(0, ty.arg)
+            ty = ty.fun
+            while isinstance(ty, TMeta) and ty.ref is not None:
+                ty = ty.ref
+        parts = [_mono_str(ty)] + [
+            f'({s})' if ' ' in s and not s.startswith('(') else s
+            for s in map(_mono_str, args)]
+        return ' '.join(parts)
     if isinstance(ty, TArr):
         return f'({_mono_str(ty.dom)} → {_mono_str(ty.cod)})'
     if isinstance(ty, TTup):
@@ -316,9 +325,10 @@ class Compiler:
         # Constrained lets: fq → [(class_fq, type var)], its dictionary
         # parameters in order (superclass-expanded), across modules.
         self._constrained_vars: dict[str, list] = dict(pre_constrained or {})
-        # Instances: 'M.inst_C_T' → (class fq, [(class_fq, type var)]), its
-        # class (instance names carry only the class's short name) and the
-        # dictionaries its methods take first, across modules.
+        # Instances: 'M.inst_C_T' → (class fq, [(class_fq, type var)], head
+        # type fq or None), its class and type (instance names carry only
+        # short names) and the dictionaries its methods take first, across
+        # modules.
         self._inst_contexts: dict[str, tuple] = dict(pre_inst_contexts or {})
         # SCC groups: list of lists of FQ names (multi-member SCCs only)
         self.scc_groups: list[list[str]] = []
@@ -1037,6 +1047,8 @@ class Compiler:
             info = self._inst_contexts.get(f'{mod}.inst_{class_short}_{type_key}')
             if info is not None and info[0] != class_fq:
                 return False    # an instance of another class of this name
+            if info is not None and info[2] and type_fq and info[2] != type_fq:
+                return False    # an instance for another type of this name
             return (type_mod is None or mod == type_mod
                     or (mod, type_key) not in declared)
 
@@ -1261,8 +1273,10 @@ class Compiler:
                     f'codegen: instance {decl.class_name} {type_key}: a context '
                     f'over more than one type variable is not supported yet '
                     f'(#133)', getattr(decl, 'loc', None))
-        self._inst_contexts[f'{self.module}.inst_{decl.class_name}_{type_key}'] = (
-            class_fq, [(cfq, var) for cfq, var, _m, _n in frame])
+        base = f'{self.module}.inst_{decl.class_name}_{type_key}'
+        head_fq = self.evidence.inst_heads.get(base) if self.evidence else None
+        self._inst_contexts[base] = (
+            class_fq, [(cfq, var) for cfq, var, _m, _n in frame], head_fq)
         saved_frame = self._dict_frame
         self._dict_frame = ('inst', f'{self.module}.inst_{decl.class_name}_{type_key}',
                             frame, class_fq)

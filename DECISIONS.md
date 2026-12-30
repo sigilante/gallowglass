@@ -941,7 +941,12 @@ for two things) stays open.
 - Instance bodies are now type-checked at the instance's type (the class
   variable is the head applied to fresh types) and against an imported
   class's methods, which they never were; instance lookup checks the
-  instance's class, not only its short name.
+  instance's class and the full type its head names, not only their
+  short names.  The resolver leaves instance heads short, so the type
+  checker resolves them (the module's own type, a builtin, a name a
+  `use … { T }` imports, the one known type of that name) and records
+  each instance's head type (`Evidence.inst_heads`); an orphan instance
+  for another module's same-named type is not taken.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
   has no type checker and keeps the first-argument rule, so it would
   miscompile the multi-variable cases the bootstrap now compiles.  No

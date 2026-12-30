@@ -297,6 +297,12 @@ class TypeChecker:
         # Class method fq -> the type error of its default body, for the
         # defaults that do not check (`_check_class_defaults`).
         self.default_errors: dict[str, str] = {}
+        # Instance 'M.inst_C_T' -> the fully qualified type of its head.
+        self.inst_heads: dict[str, str] = {}
+        # Modules this program `use`s, and short name -> the fq names a
+        # `use M { name }` brings in (to resolve instance heads).
+        self._used_modules: set[str] = set()
+        self._imported_names: dict[str, set[str]] = {}
         self._init_builtins()
 
     # ------------------------------------------------------------------ #
@@ -1660,6 +1666,10 @@ class TypeChecker:
         resolved_fq = self._class_fq(decl.class_name) or class_fq
         class_mod = resolved_fq.rsplit('.', 1)[0]
         head = self._instance_head_type(decl)
+        head_fq = self._instance_head_fq(decl)
+        if head_fq is not None:
+            short = head_fq.rsplit('.', 1)[-1]
+            self.inst_heads[f'{prefix}.inst_{decl.class_name}_{short}'] = head_fq
         for member in decl.members:
             if not isinstance(member, InstanceMember):
                 continue
@@ -1679,19 +1689,64 @@ class TypeChecker:
                 # just infer the body to catch internal errors
                 self.infer({}, member.body)
 
+    def _instance_head_fq(self, decl: DeclInst) -> str | None:
+        """The fully qualified type an instance head names.  The resolver
+        keeps instance heads short (`List`), so resolve here: the module's
+        own type, a builtin, the one known type of that name, or the one
+        from a module this program uses.  None if it cannot be told."""
+        if not decl.type_args:
+            return None
+        t = decl.type_args[0]
+        while hasattr(t, 'fun'):          # an applied head: its constructor
+            t = t.fun
+        name = getattr(t, 'name', None)
+        if name is None:
+            return None
+        name = '.'.join(name.parts) if hasattr(name, 'parts') else str(name)
+        known_types = set(self.type_arity) | set(self.type_constructors)
+        if '.' in name:
+            return name if name in known_types else None
+        for cand in (f'{self.module}.{name}', name):
+            if cand in known_types:
+                return cand
+        imported = [k for k in self._imported_names.get(name, ())
+                    if k in known_types]
+        if len(imported) == 1:
+            return imported[0]
+        known = [k for k in known_types if k.rsplit('.', 1)[-1] == name]
+        if len(known) > 1:
+            known = [k for k in known if k.rsplit('.', 1)[0] in self._used_modules]
+        return known[0] if len(known) == 1 else None
+
     def _instance_head_type(self, decl: DeclInst) -> Any:
         """An instance's type: its head constructor applied to a fresh
         type per parameter, or None if it cannot be read."""
-        if not decl.type_args:
+        fq = self._instance_head_fq(decl)
+        if fq is None:
             return None
-        try:
-            ty = self.ast_to_mono(decl.type_args[0], {})
-        except TypecheckError:
-            return None
-        if isinstance(ty, TCon):
-            for _ in range(self.type_arity.get(ty.name, 0)):
-                ty = TApp(ty, self.fresh())
+        ty: Any = TCon(fq)
+        for _ in range(self._type_param_count(fq)):
+            ty = TApp(ty, self.fresh())
         return ty
+
+    def _type_param_count(self, fq: str) -> int:
+        """How many parameters type `fq` takes: declared here, or read off
+        an imported type's constructor result (`Cons : … → List a`)."""
+        if fq in self.type_arity:
+            return self.type_arity[fq]
+        for con_fq, _arity in self.type_constructors.get(fq, []):
+            scheme = self.type_env.get(con_fq)
+            if scheme is None:
+                continue
+            ty = scheme.body
+            while isinstance(ty, TArr):
+                ty = ty.cod
+            n = 0
+            while isinstance(ty, TApp):
+                n += 1
+                ty = ty.fun
+            return n
+        return 0
 
     # ------------------------------------------------------------------ #
     # Public API                                                           #
@@ -1700,6 +1755,16 @@ class TypeChecker:
     def check(self, program: Program, scope_env: Env) -> None:
         """Run the full type-checking pipeline on a resolved program."""
         prefix = self.module
+        self._used_modules = {'.'.join(d.module_path) for d in program.decls
+                              if isinstance(d, DeclUse)}
+        for d in program.decls:
+            if isinstance(d, DeclUse) and d.spec is not None:
+                mod = '.'.join(d.module_path)
+                for item in d.spec.names:
+                    # ('type', name), ('name', name), or a bare name
+                    name = item[1] if isinstance(item, tuple) and len(item) == 2 else item
+                    if isinstance(name, str):
+                        self._imported_names.setdefault(name, set()).add(f'{mod}.{name}')
 
         # Phase 1: register all type declarations and external mods
         self._register_types_in_decls(program.decls, prefix)
@@ -1785,12 +1850,15 @@ class Evidence:
     class_supers: class fq -> its superclasses' names, likewise.
     default_errors: class method fq -> the type error of its default
         body, for defaults that do not check (they record no evidence).
+    inst_heads: instance 'M.inst_C_T' -> the fully qualified type its
+        head names (instance names carry only the short name).
     """
     obligations: dict[int, tuple]
     let_vars: dict[str, dict[str, Any]]
     method_class: dict[str, tuple]
     class_supers: dict[str, list[str]] = field(default_factory=dict)
     default_errors: dict[str, str] = field(default_factory=dict)
+    inst_heads: dict[str, str] = field(default_factory=dict)
 
 
 def typecheck_with_evidence(
@@ -1852,4 +1920,4 @@ def collect_evidence(tc: TypeChecker,
     own_supers = {k: v for k, v in tc.class_supers.items()
                   if not prior_class_supers or k not in prior_class_supers}
     return Evidence(obligations, let_vars, own_methods, own_supers,
-                    dict(tc.default_errors))
+                    dict(tc.default_errors), dict(tc.inst_heads))

@@ -602,16 +602,17 @@ so future sessions can pick up where the current one stopped.)
       error. (e) Inside a constrained instance, a call of its own method
       at its own type is refused (it compiled to the element's method).
 
-- [ ] **D15. The notebook kernel and MCP server pin nullary
-      constructors.** `load_prelude` (`bootstrap/mcp_server.py`) and
-      `build_modules(pin_wrap=True)` wrap every prelude value in a pin,
-      nullary constructors included, and pass the pinned values on as
-      `pre_compiled`, so downstream code matches on `<0>` instead of `0`:
-      in the kernel `match Nil { | Nil → 7 | Cons _ _ → 8 }` gives 0 and
-      `eq (Cons 1 Nil) (Cons 1 Nil)` gives `False`. Predates #133 (the
-      kernel's `ff Nil` gave 0 at 17a0816), but #133 made the `eq` call,
-      a codegen error before, compile to the wrong answer. Builds through
-      `bootstrap.build` without `pin_wrap` are not affected.
+- [ ] **D15. Pin-wrapped builds pin nullary constructors.**
+      `build_modules(pin_wrap=True)` wraps every value in a pin, nullary
+      constructors (nats) included, and passes the pinned values on as
+      `pre_compiled`, so downstream code matches on `<0>` instead of `0`.
+      The notebook kernel and MCP server did the same in `load_prelude`
+      (`match Nil { | Nil → 7 | Cons _ _ → 8 }` gave 0 in the kernel at
+      17a0816, and after #133 `eq (Cons 1 Nil) (Cons 1 Nil)` gave
+      `False`); `load_prelude` now leaves nats unpinned (test:
+      `test_kernel_class_method_on_prelude_lists`). Open:
+      `build_modules(pin_wrap=True)` (`bootstrap/build_prelude.py`), whose
+      pinned outputs other tests pin.
 
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
