@@ -45,7 +45,10 @@ def _using(dialect):
 
 # Slots the prelude and the G3 fixtures barely exercise: contracts (they
 # have none), an effect, a class with instances, a multi-field type.
-REVIEW = '''type Shape =
+REVIEW = '''external mod Reaver.BPLAN {
+  eq : Nat → Nat → Nat
+}
+type Shape =
   | Dot
   | Box Nat
   | Pair Nat Shape
@@ -92,7 +95,8 @@ def test_modules_round_trip(dialect):
                 rt = roundtrip_module(mb)
                 n += 1
                 if not rt.ok:
-                    failures.append(f'{label}/{mb.module}: {rt.error or rt.plan_differences}')
+                    failures.append(f'{label}/{mb.module}: '
+                                    f'{rt.error or rt.plan_differences or rt.slot_difference}')
         assert n == 8 + 1 + 37
         assert not failures, failures
 
@@ -608,6 +612,7 @@ def _lie_in(kind, old, new):
     ('DeclType', 'Compiler.Pair Nat Compiler.Shape', 'Compiler.Pair Nat Evil.Shape'),
     ('DeclClass', 'size : a → Nat', 'size : a → Text'),   # class member type
     ('GirInstance', 'Compiler.Measure Nat', 'Evil.Measure Nat'),  # instance class
+    ('DeclExt', 'eq : Nat → Nat → Nat', 'eq : Text → Nat → Nat'),  # external op type
 ])
 def test_lying_renderer_fails_the_slot_check(monkeypatch, dialect, kind, old, new):
     with _using(dialect):

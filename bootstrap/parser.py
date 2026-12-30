@@ -500,6 +500,9 @@ class Parser:
                 dicts.append(self._parse_dict_type())
             self._eat(KIND_PUNCT, '=>')
             self._pending_inst_dicts = dicts
+            for d in dicts:
+                self.written_names.append(('class', d.class_name))
+                self.written_names += [('type', n) for n in _type_names(d.args)]
             return [(d.class_name.rsplit('.', 1)[-1], [_lower_type_names(a) for a in d.args])
                     for d in dicts]
         # Lookahead: if we see PascalName AtomType+ => we have constraints

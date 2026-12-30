@@ -254,7 +254,7 @@ def roundtrip_module(mb: ModuleBuild,
 
 def forgotten_slots(prog) -> list:
     """What PLAN does not record, per declaration: contract kinds and
-    predicates; type, effect
+    predicates; type, effect, external
     and class declarations whole; instance heads.  Elaboration rewrites
     only expressions in bodies, so these must come back from the text
     exactly as the resolver produced them."""
@@ -265,7 +265,7 @@ def forgotten_slots(prog) -> list:
             # not the source's claim, so only kind and predicate must survive
             out.append(('let', d.name, [(c.kind, strip_locs(c.pred))
                                         for c in d.contracts or []]))
-        elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass)):
+        elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass, A.DeclExt)):
             out.append(strip_locs(d))
         elif isinstance(d, A.DeclInst):
             out.append(('instance', d.class_name, strip_locs(d.type_args),
