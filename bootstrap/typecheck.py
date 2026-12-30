@@ -8,10 +8,20 @@ Implements Algorithm W (Hindley-Milner) with:
   - Single-parameter typeclass instance existence checking
   - Effect rows: annotated rows become TComp/TRow types and are unified
     (closed vs open rows, row-variable tails, generalisation of row
-    variables); `handle` arms are type-checked; a closed row (`{}`,
-    `{IO}`) rejects effects missing from it.  An annotation with no row
-    is NOT enforced as pure: `Nat → Nat` may perform an effect (spec
-    E0003; AUDIT.md D12).  Abort/External are not enforced (AUDIT.md B5).
+    variables); a closed row (`{}`, `{IO}`) rejects effects missing from
+    it.  A computation type never unifies with a plain type, so `Nat →
+    Nat` cannot perform an effect; a do-bind unions the rows of its two
+    sides; `pure : a → {r} a` and `run : {} a → a` are builtins; `handle`
+    discharges an effect only when every operation of it is handled (a
+    deep arm, or a `once` arm that drops its continuation); a signature's
+    row variables are rigid while its body (or an instance method) is
+    checked; and each use of a name may widen its rows (spec §4.3, §7.1)
+    (issue #113).
+    Handler arm
+    bodies and continuations are plain values, matching the CPS encoding
+    (spec/05-type-system.md §5.5; the encoding bug is issue #124).
+    Abort/External are not enforced
+    (AUDIT.md B5).
 
 Public API:
     typecheck(program, scope_env, module, filename) -> TypeEnv
@@ -145,6 +155,23 @@ class TypecheckError(Exception):
 # Helper: pretty-print a monotype (for error messages)
 # ---------------------------------------------------------------------------
 
+def _mentions(node: Any, name: str) -> bool:
+    """Whether `name` occurs as a variable anywhere in an AST node.
+
+    Over-approximates (it ignores shadowing), which is the safe direction
+    for its one use: deciding that a `once` arm drops its continuation.
+    """
+    if isinstance(node, ExprVar):
+        return str(node.name) == name
+    if isinstance(node, (list, tuple)):
+        return any(_mentions(n, name) for n in node)
+    fields = getattr(node, '__dataclass_fields__', None)
+    if fields is None:
+        return False
+    return any(_mentions(getattr(node, f), name) for f in fields
+               if f != 'loc')
+
+
 def _pp(ty: Any, checker: 'TypeChecker') -> str:
     ty = checker.deref(ty)
     if isinstance(ty, TMeta):
@@ -259,6 +286,13 @@ class TypeChecker:
         self._counter = 0
         # Global type environment: fq_name -> Scheme
         self.type_env: TypeEnv = {}
+        # Effect name → fully-qualified names of its operations, so that
+        # `handle` discharges an effect only when every operation is handled.
+        self.eff_ops: dict[str, set] = {}
+        # Rows opened from a rigid signature row: (meta, rigid name, loc).
+        # Each meta must still end in that rigid variable once the
+        # declaration is checked (see _open_rows, _discharge_rigid_opens).
+        self._rigid_opens: list = []
         # Class method signatures: class_fq -> {method_name: Scheme}
         self.class_methods: dict[str, dict[str, Scheme]] = {}
         # Instance database: class_fq -> set of concrete fq type names
@@ -322,18 +356,20 @@ class TypeChecker:
         """Chase tail pointers and return (effects_dict, tail_meta_or_None).
 
         Merges chained TRow values into a single flat dict.  The returned
-        tail is either None (closed) or a TMeta that hasn't been resolved yet.
+        tail is None (closed), a TMeta that hasn't been resolved yet (open),
+        or a TBound: the rigid row variable of the signature being checked,
+        which equals only itself.
         """
         row = self.deref(row)
-        if isinstance(row, TMeta):
-            return {}, row      # unknown open row
+        if isinstance(row, (TMeta, TBound)):
+            return {}, row      # unknown open row, or a rigid signature row
         if not isinstance(row, TRow):
             return {}, None     # shouldn't happen; treat as closed
         effects: dict = dict(row.effects)
         tail = row.tail
         while tail is not None:
             d = self.deref(tail)
-            if isinstance(d, TMeta):
+            if isinstance(d, (TMeta, TBound)):
                 tail = d
                 break
             if not isinstance(d, TRow):
@@ -345,6 +381,124 @@ class TypeChecker:
                     effects[k] = v
             tail = d.tail
         return effects, tail
+
+    def _row_missing(self, tail: Any, missing: dict) -> str:
+        names = ', '.join(sorted(missing))
+        if isinstance(tail, TBound):
+            return (f"effect row variable '{tail.name}' of the signature "
+                    f"cannot contain: {names} (list it in the row)")
+        return f"closed effect row missing: {names}"
+
+    def _open_rows(self, ty: Any) -> Any:
+        """Open the closed rows of `ty` in covariant positions.
+
+        A computation that performs effects E can be used where more effects
+        are allowed (spec/05-type-system.md §7.1), so each use of a variable
+        whose type ends in `{E} τ` sees `{E | ρ} τ` with a fresh ρ.  Rows in
+        argument positions stay as written: a function that needs a `{}`
+        argument (to `run` it, say) must not be handed an effectful one.
+
+        A rigid tail `r` (the signature's own row variable) opens too, to a
+        fresh ρ that must still end in `r` when the declaration has been
+        checked: the use site may add effects, but may not drop `r`'s.
+        """
+        ty = self.deref(ty)
+        if isinstance(ty, TArr):
+            return TArr(ty.dom, self._open_rows(ty.cod))
+        if isinstance(ty, TComp):
+            effects, tail = self._flatten_row(ty.row)
+            if tail is None:
+                row = TRow(effects, self.fresh())
+            elif isinstance(tail, TBound):
+                rho = self.fresh()
+                self._rigid_opens.append((rho, tail.name))
+                row = TRow(effects, rho)
+            else:
+                row = ty.row
+            return TComp(row, self._open_rows(ty.ty))
+        return ty
+
+    def _discharge_rigid_opens(self, loc: Loc) -> None:
+        """Check the rows opened from rigid tails (see _open_rows)."""
+        pending, self._rigid_opens = self._rigid_opens, []
+        for rho, name in pending:
+            effects, tail = self._flatten_row(rho)
+            if isinstance(tail, TMeta):
+                self.unify(tail, TBound(name), loc)
+            elif not (isinstance(tail, TBound) and tail.name == name):
+                raise TypecheckError(
+                    f"a computation with effects '{name}' is used where "
+                    f"'{name}' is not in the row: "
+                    f"{_pp(TRow(effects, tail), self)}", loc)
+
+    def _row_vars(self, ty: Any, into: set) -> set:
+        """Names of the TBound row tails in a scheme body."""
+        if isinstance(ty, TArr):
+            self._row_vars(ty.dom, into)
+            self._row_vars(ty.cod, into)
+        elif isinstance(ty, TApp):
+            self._row_vars(ty.fun, into)
+            self._row_vars(ty.arg, into)
+        elif isinstance(ty, TTup):
+            for e in ty.elems:
+                self._row_vars(e, into)
+        elif isinstance(ty, TComp):
+            self._row_vars(ty.row, into)
+            self._row_vars(ty.ty, into)
+        elif isinstance(ty, TRow):
+            for args in ty.effects.values():
+                for a in args:
+                    self._row_vars(a, into)
+            if isinstance(ty.tail, TBound):
+                into.add(ty.tail.name)
+            elif isinstance(ty.tail, TRow):
+                self._row_vars(ty.tail, into)
+        return into
+
+    def _instantiate_signature(self, scheme: Scheme,
+                               rigid_types: bool = True) -> Any:
+        """Instantiate a declared signature for checking its own body.
+
+        The signature's variables stay rigid (TBound): the body must be
+        polymorphic in them.  So `Nat → {r} Nat` cannot perform an effect
+        by letting `r` absorb it, and `Nat → a` cannot return a
+        computation (or a Text) by letting `a` absorb it.  An instance
+        method is checked with rigid_types=False: its class parameter must
+        become the instance's type, so only its row variables stay rigid.
+
+        A constrained signature keeps its type variables flexible too: a
+        class method that shares its name with a top-level function (the
+        `class Add a { add }` beside `let add : Nat → …` pattern) resolves
+        to that function's type, so a rigid variable would reject the
+        prelude's own idiom (issue #128).  Its row variables stay rigid.
+        """
+        if rigid_types and not scheme.constraints:
+            return scheme.body
+        rigid = self._row_vars(scheme.body, set())
+        sub = {v: self.fresh() for v in scheme.vars if v not in rigid}
+        return self._replace_bounds(scheme.body, sub)
+
+    def _bound_names(self, ty: Any, into: set) -> set:
+        """Names of every TBound in a type."""
+        ty = self.deref(ty)
+        if isinstance(ty, TBound):
+            into.add(ty.name)
+        elif isinstance(ty, TArr):
+            self._bound_names(ty.dom, into); self._bound_names(ty.cod, into)
+        elif isinstance(ty, TApp):
+            self._bound_names(ty.fun, into); self._bound_names(ty.arg, into)
+        elif isinstance(ty, TTup):
+            for e in ty.elems:
+                self._bound_names(e, into)
+        elif isinstance(ty, TComp):
+            self._bound_names(ty.row, into); self._bound_names(ty.ty, into)
+        elif isinstance(ty, TRow):
+            for args in ty.effects.values():
+                for a in args:
+                    self._bound_names(a, into)
+            if ty.tail is not None:
+                self._bound_names(ty.tail, into)
+        return into
 
     def unify(self, t1: Any, t2: Any, loc: Loc) -> None:
         t1 = self.deref(t1)
@@ -415,40 +569,38 @@ class TypeChecker:
                         f"effect '{name}': argument arity mismatch", loc)
                 for a1, a2 in zip(args1, args2):
                     self.unify(a1, a2, loc)
-            if only1 or only2:
-                # Asymmetric: excess effects flow into the other side's tail
-                fresh_shared = self.fresh()
-                if only2:
-                    if tail1 is None:
+            # A tail is open (TMeta), closed (None) or rigid (TBound, a
+            # signature's row variable).  Only an open tail can take the
+            # other side's extra effects, and what remains after them is
+            # shared: closed or rigid if either side is, fresh otherwise.
+            open1 = isinstance(tail1, TMeta)
+            open2 = isinstance(tail2, TMeta)
+            if only2 and not open1:
+                raise TypecheckError(self._row_missing(tail1, only2), loc)
+            if only1 and not open2:
+                raise TypecheckError(self._row_missing(tail2, only1), loc)
+            if open1 and open2:
+                if tail1.id == tail2.id:
+                    if only1 or only2:
                         raise TypecheckError(
-                            f"closed effect row missing: {', '.join(sorted(only2))}", loc)
-                    self.unify(tail1, TRow(only2, fresh_shared), loc)
-                else:
-                    # only1 non-empty, only2 empty
-                    if tail1 is None:
-                        pass  # t1 closed and has everything t2 has — tails below
-                    else:
-                        self.unify(tail1, TRow(only2, fresh_shared), loc)
-                if only1:
-                    if tail2 is None:
-                        raise TypecheckError(
-                            f"closed effect row missing: {', '.join(sorted(only1))}", loc)
-                    self.unify(tail2, TRow(only1, fresh_shared), loc)
-                else:
-                    if tail2 is None:
-                        pass
-                    else:
-                        self.unify(tail2, TRow(only1, fresh_shared), loc)
-            else:
-                # Same explicit effects; unify tails directly
-                if tail1 is None and tail2 is None:
-                    pass
-                elif tail1 is None:
-                    self.unify(tail2, TRow({}, None), loc)
-                elif tail2 is None:
-                    self.unify(tail1, TRow({}, None), loc)
+                            f"infinite effect row: ?{tail1.id} would contain "
+                            f"{', '.join(sorted({**only1, **only2}))}", loc)
+                elif only1 or only2:
+                    rest = self.fresh()
+                    self.unify(tail1, TRow(only2, rest), loc)
+                    self.unify(tail2, TRow(only1, rest), loc)
                 else:
                     self.unify(tail1, tail2, loc)
+            elif open1:
+                self.unify(tail1, TRow(only2, tail2), loc)
+            elif open2:
+                self.unify(tail2, TRow(only1, tail1), loc)
+            elif not (tail1 is None and tail2 is None
+                      or isinstance(tail1, TBound) and isinstance(tail2, TBound)
+                      and tail1.name == tail2.name):
+                raise TypecheckError(
+                    f"cannot unify effect row '{_pp(TRow(e1, tail1), self)}' "
+                    f"with '{_pp(TRow(e2, tail2), self)}'", loc)
             return
 
         # ---- Computation type unification ----
@@ -456,15 +608,17 @@ class TypeChecker:
             self.unify(t1.row, t2.row, loc)
             self.unify(t1.ty, t2.ty, loc)
             return
-        # Permissive: TComp vs plain type — extract the value type only.
-        # This drops the row, which is why a row-less annotation such as
-        # `Nat → Nat` is not enforced as pure (AUDIT.md D12).
-        if isinstance(t1, TComp) and not isinstance(t2, TComp):
-            self.unify(t1.ty, t2, loc)
-            return
-        if isinstance(t2, TComp) and not isinstance(t1, TComp):
-            self.unify(t1, t2.ty, loc)
-            return
+        # A computation never unifies with a plain type, in either
+        # direction.  At run time a computation is a CPS value and a plain
+        # value is not, so the two are not interchangeable: a value enters
+        # a computation through `pure`, and a computation is eliminated by
+        # `run` or `handle` (issue #113).
+        if isinstance(t1, TComp) != isinstance(t2, TComp):
+            raise TypecheckError(
+                f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}': "
+                f"a computation is not a plain value (`pure v` makes a "
+                f"computation; `run` takes its value once `handle` has "
+                f"discharged its effects)", loc)
 
         raise TypecheckError(
             f"cannot unify '{_pp(t1, self)}' with '{_pp(t2, self)}'", loc)
@@ -615,6 +769,35 @@ class TypeChecker:
     # AST type → internal monotype                                         #
     # ------------------------------------------------------------------ #
 
+    def _ast_row_vars(self, ty: Any) -> list[str]:
+        """Row-variable names in an AST type."""
+        out: list[str] = []
+
+        def walk(t: Any) -> None:
+            if isinstance(t, TyEffect):
+                if t.row.row_var is not None:
+                    out.append(t.row.row_var)
+                walk(t.ty)
+                for _n, args in t.row.entries:
+                    for a in args:
+                        walk(a)
+            elif isinstance(t, AstTyApp):
+                walk(t.fun); walk(t.arg)
+            elif isinstance(t, AstTyArr):
+                walk(t.from_); walk(t.to_)
+            elif isinstance(t, TyForall):
+                walk(t.body)
+            elif isinstance(t, AstTyTuple):
+                for e in t.elems:
+                    walk(e)
+            elif isinstance(t, TyRecord):
+                for _, ft in t.fields:
+                    walk(ft)
+            elif isinstance(t, (TyConstrained, TyRefined)):
+                walk(t.ty)
+        walk(ty)
+        return out
+
     def _collect_free_tyvars(self, ty: Any) -> list[str]:
         """Collect TyVar names (for implicit ∀ quantification)."""
         seen: list[str] = []
@@ -735,6 +918,10 @@ class TypeChecker:
         if isinstance(ty, TyForall):
             explicit_vars = list(ty.vars)
             inner_ty = ty.body
+            # `∀ a. C a => τ` parses as a forall around the constraint.
+            if isinstance(inner_ty, TyConstrained):
+                ast_constraints = list(inner_ty.constraints)
+                inner_ty = inner_ty.ty
         elif isinstance(ty, TyConstrained):
             # Peel off constraint wrapper, preserving constraints
             ast_constraints = list(ty.constraints)
@@ -773,6 +960,14 @@ class TypeChecker:
         for fq in ('True', 'False'):
             self.type_env[fq] = Scheme([], TCon('Bool'))
         self.type_constructors['Bool'] = [('True', 0), ('False', 0)]
+
+        # CPS builtins (bootstrap/codegen.py `_register_builtins`):
+        #   pure : ∀ a r. a → {| r} a       a value as a computation
+        #   run  : ∀ a.   {} a → a          a computation with no effects left
+        self.type_env['pure'] = Scheme(
+            ['a', 'r'], TArr(TBound('a'), TComp(TRow({}, TBound('r')), TBound('a'))))
+        self.type_env['run'] = Scheme(
+            ['a'], TArr(TComp(TRow({}, None), TBound('a')), TBound('a')))
 
         # Unit keyword constructor
         self.type_env['Unit'] = Scheme([], TCon('⊤'))
@@ -868,6 +1063,13 @@ class TypeChecker:
             # Build arrow type: arg1 → arg2 → ... → result
             con_ty: Any = result
             for arg_ty in reversed(con.arg_types):
+                for rv in self._ast_row_vars(arg_ty):
+                    if rv not in bound:
+                        raise TypecheckError(
+                            f"constructor {con.name}: row variable '{rv}' "
+                            f"must be a parameter of type {decl.name} "
+                            f"(a free one would be shared by every value)",
+                            getattr(con, 'loc', None) or decl.loc)
                 con_ty = TArr(self.ast_to_mono(arg_ty, dict(bound)), con_ty)
             self.type_env[fq_con] = Scheme(list(decl.params), con_ty)
             con_list.append((fq_con, len(con.arg_types)))
@@ -916,6 +1118,7 @@ class TypeChecker:
             else:
                 arg_ty = TCon('⊤')
                 ret_ty = op_mono
+            self.eff_ops.setdefault(decl.name, set()).add(fq_op)
             eff_row = TRow({decl.name: eff_args}, row_var)
             op_return = TComp(eff_row, ret_ty)
             full_ty = TArr(arg_ty, op_return)
@@ -1051,9 +1254,9 @@ class TypeChecker:
         if isinstance(expr, ExprVar):
             name = str(expr.name)
             if name in lenv:
-                return self._instantiate(lenv[name])
+                return self._open_rows(self._instantiate(lenv[name]))
             if name in self.type_env:
-                return self._instantiate(self.type_env[name])
+                return self._open_rows(self._instantiate(self.type_env[name]))
             raise TypecheckError(f"unbound variable '{name}'", expr.loc)
 
         if isinstance(expr, ExprApp):
@@ -1172,9 +1375,17 @@ class TypeChecker:
             return base_ty
 
         if isinstance(expr, ExprDo):
+            # x ← rhs in body:  rhs : {ρ} α,  x : α ⊢ body : {ρ} β,  result {ρ} β.
+            # One row for both sides, so sequencing unions their effects.
+            row = self.fresh_row()
+            alpha = self.fresh()
+            beta = self.fresh()
             rhs_ty = self.infer(lenv, expr.rhs)
-            lenv2 = {**lenv, expr.name: Scheme([], rhs_ty)}
-            return self.infer(lenv2, expr.body)
+            self.unify(rhs_ty, TComp(row, alpha), expr.loc)
+            lenv2 = {**lenv, expr.name: Scheme([], alpha)}
+            body_ty = self.infer(lenv2, expr.body)
+            self.unify(body_ty, TComp(row, beta), expr.loc)
+            return TComp(row, beta)
 
         if isinstance(expr, ExprFix):
             # fix (λ self args → body) : T
@@ -1186,57 +1397,87 @@ class TypeChecker:
 
         if isinstance(expr, ExprHandle):
             # handle computation { | return x → e_r | op args k → e_op ... }
-            # Typing (spec/05-type-system.md §5.1):
-            #   computation : {E, R} α
-            #   return arm:  x : α  ⊢  e_r : β
-            #   op arms:  args : A_i,  k : B_i → {R} β  ⊢  e_op : {R} β
-            #   result type: {R} β
+            #
+            #   computation : {E₁ .. Eₙ | R} α     (Eᵢ: the effects of the arms' ops)
+            #   return arm:   x : α  ⊢  e_r : β
+            #   op arms:      args : Aᵢ,  k : Bᵢ → β  ⊢  e_op : β
+            #   result:       {R} β
+            #
+            # Arm bodies and continuations are plain values, not the {R} β
+            # of spec/05-type-system.md §5: that is what the bootstrap's
+            # CPS encoding produces.  A non-resuming arm's value is the
+            # answer of the enclosing `run`, so `handle` typed this way is
+            # faithful only where nothing follows it before `run` (the
+            # runtime gap is issue #124).
             alpha = self.fresh()                     # computation value type
             beta = self.fresh()                      # handler result type
-            residual_row = self.fresh_row()          # R: residual effect row
+            residual_tail = self.fresh()             # R
+            residual_row = TRow({}, residual_tail)
 
-            # Infer computation; unify its value type with alpha
-            comp_ty = self.infer(lenv, expr.comp)
-            comp_row = self.fresh_row()
-            self.unify(comp_ty, TComp(comp_row, alpha), expr.loc)
-
+            # The arms' operations, and the effects they discharge.
+            handled: dict[str, list] = {}
+            arm_types: list = []
             for arm in expr.arms:
+                if not isinstance(arm, HandlerOp):
+                    arm_types.append(None)
+                    continue
+                op_fq = str(arm.op_name)
+                op_arg_ty = self.fresh()
+                op_ret_val = self.fresh()
+                if op_fq in self.type_env:
+                    op_ty = self._instantiate(self.type_env[op_fq])
+                    op_row = self.fresh_row()
+                    self.unify(op_ty, TArr(op_arg_ty, TComp(op_row, op_ret_val)), arm.loc)
+                    effects, _tail = self._flatten_row(op_row)
+                    for name, args in effects.items():
+                        if name in handled:
+                            for a1, a2 in zip(handled[name], args):
+                                self.unify(a1, a2, arm.loc)
+                        else:
+                            handled[name] = list(args)
+                arm_types.append((op_arg_ty, op_ret_val))
+
+            # An effect is discharged only when every one of its operations
+            # has a deep (non-`once`) arm.  Codegen forwards an operation
+            # with no arm to the enclosing handler, and a `once` arm's
+            # continuation forwards later operations the same way (spec §5.3),
+            # so in either case the effect stays in the result row.
+            # Codegen takes the first arm for each operation.  A `once`
+            # arm that never mentions its continuation drops it, so it
+            # discharges its operation too.
+            first_arm: dict = {}
+            for arm in expr.arms:
+                if isinstance(arm, HandlerOp):
+                    first_arm.setdefault(str(arm.op_name), arm)
+            deep_ops = {op for op, arm in first_arm.items()
+                        if not arm.once or not _mentions(arm.body, arm.resume)}
+            kept = {name: args for name, args in handled.items()
+                    if not (name in self.eff_ops
+                            and self.eff_ops[name] <= deep_ops)}
+            residual_row = TRow(kept, residual_tail)
+
+            comp_ty = self.infer(lenv, expr.comp)
+            self.unify(comp_ty, TComp(TRow(handled, residual_tail), alpha), expr.loc)
+            if not any(isinstance(arm, HandlerReturn) for arm in expr.arms):
+                # The default return arm is `return x → x`.
+                self.unify(alpha, beta, expr.loc)
+
+            for arm, types in zip(expr.arms, arm_types):
                 if isinstance(arm, HandlerReturn):
-                    # | return x → body: x : alpha, body : beta
                     pat_ty, pat_b = self.infer_pat(arm.pattern, lenv)
                     self.unify(pat_ty, alpha, arm.loc)
                     body_ty = self.infer({**lenv, **pat_b}, arm.body)
                     self.unify(body_ty, beta, arm.loc)
-
                 elif isinstance(arm, HandlerOp):
-                    # Look up the operation to get its argument and return types
-                    op_fq = str(arm.op_name)
-                    if op_fq in self.type_env:
-                        op_ty = self._instantiate(self.type_env[op_fq])
-                        # op_ty: A → {E | r} B  →  arg_ty=A, op_ret_val=B
-                        op_arg_ty = self.fresh()
-                        op_ret = self.fresh()
-                        self.unify(op_ty, TArr(op_arg_ty, op_ret), arm.loc)
-                        op_ret_val = self.fresh()
-                        self.unify(op_ret, TComp(self.fresh_row(), op_ret_val), arm.loc)
-                    else:
-                        op_arg_ty = self.fresh()
-                        op_ret_val = self.fresh()
-
-                    # Bind arg patterns — for simplicity, bind each to op_arg_ty
+                    op_arg_ty, op_ret_val = types
                     lenv2 = dict(lenv)
                     for arg_pat in arm.arg_pats:
                         pt, pb = self.infer_pat(arg_pat, lenv2)
                         self.unify(pt, op_arg_ty, arm.loc)
                         lenv2.update(pb)
-
-                    # Continuation k : op_ret_val → {R} β
-                    k_ty = TArr(op_ret_val, TComp(residual_row, beta))
-                    lenv2[arm.resume] = Scheme([], k_ty)
-
-                    # Body : {R} β
+                    lenv2[arm.resume] = Scheme([], TArr(op_ret_val, beta))
                     body_ty = self.infer(lenv2, arm.body)
-                    self.unify(body_ty, TComp(residual_row, beta), arm.loc)
+                    self.unify(body_ty, beta, arm.loc)
 
             return TComp(residual_row, beta)
 
@@ -1411,13 +1652,43 @@ class TypeChecker:
     # Per-decl and per-SCC checking                                        #
     # ------------------------------------------------------------------ #
 
+    def _infer_against(self, expr: Any, expected: Any) -> Any:
+        """Infer a top-level body, pushing a signature into its lambda.
+
+        The parameters of `λ p₁ … pₙ → e` take their types from the
+        signature before `e` is inferred, so each use of a parameter sees
+        the rows the signature gives it (opened as in _open_rows).
+        """
+        if not isinstance(expr, ExprLam):
+            return self.infer({}, expr)
+        lenv: dict = {}
+        param_types = []
+        exp = expected
+        for pat in expr.params:
+            pt, bindings = self.infer_pat(pat, lenv)
+            exp = self.deref(exp)
+            if isinstance(exp, TArr):
+                self.unify(pt, exp.dom, expr.loc)
+                exp = exp.cod
+            param_types.append(pt)
+            lenv.update(bindings)
+        result: Any = self.infer(lenv, expr.body)
+        for pt in reversed(param_types):
+            result = TArr(pt, result)
+        return result
+
     def _check_let_decl(self, decl: Any, prefix: str) -> None:
         """Type-check a single DeclLet, then generalize if unannotated."""
         fq = f"{prefix}.{decl.name}" if prefix else decl.name
         expected = self.type_env.get(fq, Scheme([], self.fresh()))
-        expected_mono = self._instantiate(expected)
-        body_ty = self.infer({}, decl.body)
+        if decl.type_ann is not None:
+            expected_mono = self._instantiate_signature(expected)
+            body_ty = self._infer_against(decl.body, expected_mono)
+        else:
+            expected_mono = self._instantiate(expected)
+            body_ty = self.infer({}, decl.body)
         self.unify(expected_mono, body_ty, decl.loc)
+        self._discharge_rigid_opens(decl.loc)
         if decl.type_ann is None:
             self.type_env[fq] = self._generalize({}, expected_mono)
 
@@ -1432,18 +1703,30 @@ class TypeChecker:
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
             expected = self.type_env.get(fq, Scheme([], self.fresh()))
-            fq_to_mono[fq] = self._instantiate(expected)
+            if decl.type_ann is not None:
+                fq_to_mono[fq] = self._instantiate_signature(expected)
+            else:
+                fq_to_mono[fq] = self._instantiate(expected)
 
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
-            body_ty = self.infer({}, decl.body)
+            if decl.type_ann is not None:
+                body_ty = self._infer_against(decl.body, fq_to_mono[fq])
+            else:
+                body_ty = self.infer({}, decl.body)
             self.unify(fq_to_mono[fq], body_ty, decl.loc)
+            self._discharge_rigid_opens(decl.loc)
 
-        # Phase 2: generalize unannotated members (all at once).
+        # Phase 2: generalize unannotated members (all at once).  An
+        # unannotated member can pick up an annotated partner's rigid row
+        # variable through the shared provisional types; it is generalised
+        # over it like any other variable.
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
             if decl.type_ann is None:
-                self.type_env[fq] = self._generalize({}, fq_to_mono[fq])
+                sch = self._generalize({}, fq_to_mono[fq])
+                extra = sorted(self._bound_names(sch.body, set()) - set(sch.vars))
+                self.type_env[fq] = Scheme(sch.vars + extra, sch.body)
 
     def _check_decls(self, decls: list[Any], prefix: str) -> None:
         """Main pass: infer bodies and unify/generalize, respecting SCC order."""
@@ -1490,9 +1773,11 @@ class TypeChecker:
             # Check method body type-checks
             method_scheme = methods.get(member.name)
             if method_scheme is not None:
-                expected_mono = self._instantiate(method_scheme)
-                body_ty = self.infer({}, member.body)
+                expected_mono = self._instantiate_signature(
+                    method_scheme, rigid_types=False)
+                body_ty = self._infer_against(member.body, expected_mono)
                 self.unify(expected_mono, body_ty, decl.loc)
+                self._discharge_rigid_opens(decl.loc)
             else:
                 # Method not in class — scope checker would have caught this;
                 # just infer the body to catch internal errors

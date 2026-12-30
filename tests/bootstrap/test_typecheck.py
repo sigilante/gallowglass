@@ -664,8 +664,7 @@ let dummy : Nat = 0
 
 def test_ast_to_mono_tyeffect_builds_tcomp():
     """A type annotation {IO} Nat compiles to TComp(TRow({'IO':[]}, None), Nat)."""
-    src = 'let fn1 : Nat → {IO} Nat = λ nn → nn'
-    # Should type-check without error (permissive: effects not enforced at call site)
+    src = 'let fn1 : Nat → {IO} Nat = λ nn → pure nn'
     te = pipeline(src)
     assert 'Test.fn1' in te
     s = te['Test.fn1']
@@ -677,7 +676,7 @@ def test_ast_to_mono_tyeffect_builds_tcomp():
 def test_trow_open_unifies_with_closed():
     """{IO | r} unifies with {IO} (r constrained to empty)."""
     src = '''
-let use_io : Nat → {IO} Nat = λ nn → nn
+let use_io : Nat → {IO} Nat = λ nn → pure nn
 let wrapper : Nat → {IO | r} Nat = use_io
 '''
     te = pipeline(src)
@@ -687,7 +686,7 @@ def test_trow_closed_mismatch_error():
     """Closed row {IO} vs closed row {State s} is a type error."""
     src = '''
 eff State s { get : ⊤ → s }
-let bad : Nat → {IO} Nat = λ nn → nn
+let bad : Nat → {IO} Nat = λ nn → pure nn
 let also_bad : Nat → {State Nat} Nat = bad
 '''
     check_error(src, 'closed effect row missing')
@@ -699,9 +698,9 @@ eff Noop {
   noop : ⊤ → ⊤
 }
 let run_noop : Nat → Nat
-  = λ nn → handle nn {
+  = λ nn → run (handle (pure nn) {
       | return xx → xx
-    }
+    })
 '''
     te = pipeline(src)
     s = te['Test.run_noop']
@@ -715,10 +714,10 @@ eff Counter {
   tick : Nat → Nat
 }
 let step : Nat → Nat
-  = λ nn → handle nn {
+  = λ nn → run (handle (tick nn) {
       | return xx  → xx
       | tick vv kk → kk vv
-    }
+    })
 '''
     te = pipeline(src)
     assert 'Test.step' in te
@@ -729,17 +728,17 @@ def test_handle_return_type_mismatch():
 eff Counter {
   tick : Nat → Nat
 }
-let bad_handler : Nat → Nat
-  = λ nn → handle nn {
+let bad_handler
+  = λ nn → run (handle (tick nn) {
       | return xx  → True
-      | tick vv kk → kk vv
-    }
+      | tick vv kk → 0
+    })
 '''
-    check_error(src, 'cannot unify')
+    check_error(src, "cannot unify 'Nat' with 'Bool'")
 
 def test_row_var_generalized():
     """A function with an open row variable in its type gets it generalized."""
-    src = 'let passthru : Nat → {IO | r} Nat = λ nn → nn'
+    src = 'let passthru : Nat → {IO | r} Nat = λ nn → pure nn'
     te = pipeline(src)
     s = te['Test.passthru']
     assert isinstance(s.body, TArr)
@@ -869,8 +868,8 @@ def test_pp_scheme_constraint_no_vars():
 #      in its effect row.  `spec/05-type-system.md` defines E0011 for the
 #      missing-External diagnostic.
 #
-# Neither is enforced today; `bootstrap/typecheck.py` is permissive about
-# effects in non-handle positions.  These two tests are `xfail(strict=True)`
+# Neither is enforced today: `bootstrap/typecheck.py` checks effect rows
+# (issue #113) but treats `Abort` and `External` as ordinary effects.  These two tests are `xfail(strict=True)`
 # regression gates: each test body asserts the *correct-future* behaviour
 # (`TypecheckError` with the relevant fragment in the message).  Today
 # they correctly xfail because the type checker silently accepts the
@@ -913,8 +912,7 @@ def test_b5_abort_in_effect_row_is_rejected():
     """`Abort` must never appear in an effect row.  CLAUDE.md gospel."""
     src = '''
 eff Bomb { boom : Nat → Nat }
-let bomb : {Bomb, Abort | r} Nat = 42
-let main : Nat = bomb
+let bomb : {Bomb, Abort | r} Nat = pure 42
 '''
     _expect_typecheck_error(src, 'Abort')
 
@@ -935,12 +933,6 @@ let main : Nat = wrap 5
     _expect_typecheck_error(src, 'External')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='D12: effects are not checked at call sites; a function annotated '
-           'pure may perform an effect (spec/05-type-system.md E0003, '
-           'AUDIT.md D12)',
-)
 def test_d12_unhandled_effect_in_pure_function_is_rejected():
     """A function whose annotation has no effect row must not perform an
     effect operation.  `spec/05-type-system.md` defines this as E0003."""
@@ -949,6 +941,253 @@ eff Counter { tick : Nat → Nat }
 let leak : Nat → Nat = λ nn → tick nn
 '''
     _expect_typecheck_error(src, 'Counter')
+
+
+# ---------------------------------------------------------------------------
+# Effect rows are enforced (issue #113)
+# ---------------------------------------------------------------------------
+#
+# A computation is a CPS value at run time, so a computation type never
+# unifies with a plain type; a do-bind unions the rows of its two sides;
+# `pure` and `run` are typed; `handle` discharges an effect only when every
+# operation of it has a deep arm; a signature's row variables are rigid; and
+# a closed row widens at each use of a name (spec/05-type-system.md §7.1).
+
+_KNOW = """eff Know {
+  read : Nat → Nat
+}
+eff Observe {
+  peek : Nat → Nat
+}
+"""
+
+_HANDLE_READ = """handle (read nn) {
+  | return rr → rr
+  | read qq kk → kk 7
+}"""
+
+
+def test_113_computation_is_not_a_plain_value():
+    check_error(_KNOW + 'let bad : Nat → Nat = λ nn → read nn\n',
+                'a computation is not a plain value')
+
+
+def test_113_arithmetic_on_a_computation_is_rejected():
+    check_error(_KNOW + 'let bad : Nat → {Know | r} Nat = λ nn → (read nn) + 1\n',
+                'cannot unify')
+
+
+def test_113_bind_keeps_the_rhs_row():
+    check_error(_KNOW + 'let bad : Nat → {Know} Nat = λ nn → vv ← peek nn in read vv\n',
+                'closed effect row missing: Observe')
+
+
+def test_113_bind_with_both_effects_listed():
+    te = pipeline(_KNOW + 'let ok : Nat → {Know, Observe} Nat = λ nn → vv ← peek nn in read vv\n')
+    assert 'Test.ok' in te
+
+
+def test_113_pure_ends_a_do_chain():
+    te = pipeline(_KNOW + 'let good : Nat → {Know | r} Nat = λ nn → vv ← read nn in pure vv\n')
+    assert 'Test.good' in te
+
+
+def test_113_unannotated_do_chain_is_a_computation():
+    te = pipeline(_KNOW + 'let ff = λ nn → vv ← read nn in pure vv\n'
+                  'let gg : Nat → {Know} Nat = ff\n')
+    assert 'Test.gg' in te
+
+
+def test_113_pure_function_is_not_an_effectful_one():
+    # spec/05-type-system.md §3.4 and §7.1 no longer allow this: the
+    # representations differ, so write `λ x → pure (pf x)`.
+    check_error(_KNOW + 'let pf : Nat → Nat = λ x → x\n'
+                'let ef : Nat → {Know | r} Nat = pf\n', 'cannot unify')
+
+
+def test_113_handle_is_a_computation():
+    # A handle with nothing left in its row still needs `run`.
+    check_error(_KNOW + f'let r1 : Nat → Nat = λ nn → {_HANDLE_READ}\n',
+                'a computation is not a plain value')
+    te = pipeline(_KNOW + f'let r1 : Nat → Nat = λ nn → run ({_HANDLE_READ})\n')
+    assert 'Test.r1' in te
+
+
+def test_113_handle_keeps_unhandled_effects():
+    src = ('let ff : Nat → {} Nat = λ nn → handle (peek nn) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n}\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+def test_113_handle_discharges_its_own_effect():
+    src = ('let ff : Nat → {Observe} Nat = λ nn → handle (vv ← peek nn in read vv) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n}\n')
+    assert 'Test.ff' in pipeline(_KNOW + src)
+
+
+def test_113_run_needs_an_empty_row():
+    src = ('let ff : Nat → Nat = λ nn → run (handle (vv ← peek nn in read vv) {\n'
+           '  | return rr → rr\n  | read qq kk → kk 7\n})\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+_TWO = """eff Two {
+  one : Nat → Nat
+  two : Nat → Nat
+}
+"""
+
+
+def test_113_partial_handler_keeps_the_effect():
+    # `two` has no arm, so codegen forwards it out of the handler: Two
+    # stays in the row and `run` must reject it.
+    src = ('let main : Nat = run (handle (two 0) {\n'
+           '  | return rr → 100\n  | one aa kk → kk 1\n})\n')
+    check_error(_TWO + src, 'closed effect row missing: Two')
+
+
+def test_113_full_handler_discharges_the_effect():
+    src = ('let main : Nat = run (handle (two 0) {\n'
+           '  | return rr → 100\n  | one aa kk → kk 1\n  | two aa kk → kk 2\n})\n')
+    assert 'Test.main' in pipeline(_TWO + src)
+
+
+def test_113_once_arm_keeps_the_effect():
+    # spec §5.3: a `once` continuation still performs the effect.
+    src = ('let main : Nat = run (handle (xx ← read 1 in read xx) {\n'
+           '  | return rr → rr\n  | once read qq kk → kk 10\n})\n')
+    check_error(_KNOW + src, 'closed effect row missing: Know')
+
+
+def test_113_missing_return_arm_is_identity():
+    src = 'let main : Text = run (handle (pure 5) {\n  | read qq kk → "a"\n})\n'
+    check_error(_KNOW + src, 'cannot unify')
+
+
+def test_113_signature_row_variable_is_rigid():
+    check_error(_KNOW + 'let leak : Nat → {r} Nat = λ nn → peek nn\n',
+                "effect row variable 'r'")
+    check_error(_KNOW + 'let leak : Nat → {Know | r} Nat = λ nn → peek nn\n',
+                "effect row variable 'r'")
+
+
+def test_113_handler_combinator_keeps_the_callers_row():
+    body = ' = λ cc → handle cc {\n  | return rr → rr\n  | read qq kk → kk 1\n}\n'
+    te = pipeline(_KNOW + 'let with_know : ({Know | r} Nat) → {r} Nat' + body)
+    assert 'Test.with_know' in te
+    check_error(_KNOW + 'let with_know : ({Know | r} Nat) → {} Nat' + body,
+                "'r' is not in the row")
+    check_error(_KNOW + 'let force : ({r} Nat) → Nat = λ cc → run cc\n',
+                "'r' is not in the row")
+
+
+def test_113_closed_row_does_not_grow_through_unification():
+    # `sneak`'s parameter row meets the closed {Know} and then an open
+    # row with Observe; the second must not reopen the first.
+    src = ('let only_know : ({Know} Nat) → {Know} Nat = λ cc → cc\n'
+           'let sneak = λ cc → let aa = (if True then cc else pure 0) in\n'
+           '  let dd = only_know cc in let ee = (if True then cc else peek 1) in dd\n'
+           'let caller : Nat → {Know} Nat = λ nn → sneak (peek nn)\n')
+    check_error(_KNOW + src, 'closed effect row missing: Observe')
+
+
+def test_113_closed_row_widens_at_use():
+    # spec §7.1: a {} or {Know} computation can be used where more
+    # effects are allowed.
+    pre = _KNOW + 'let three : {} Nat = pure 3\nlet kn : {Know} Nat = read 1\n'
+    for src in ['let aa : Nat → {Know} Nat = λ nn → xx ← three in read xx\n',
+                'let aa : Nat → {Know} Nat = λ nn → xx ← read nn in three\n',
+                'let aa : Nat → {Know, Observe} Nat = λ nn → xx ← peek nn in kn\n',
+                'let aa : Nat = run (handle three {\n'
+                '  | return rr → rr\n  | read qq kk → kk 1\n})\n']:
+        assert 'Test.aa' in pipeline(pre + src), src
+
+
+def test_113_row_polymorphic_argument_sequences_with_an_effect():
+    # A use of `cc : {r} Nat` may add effects to r but not drop them.
+    for sig, body in [('({r} Nat) → {Know | r} Nat', 'λ cc → xx ← cc in read xx'),
+                      ('({r} Nat) → {Know | r} Nat', 'λ cc → xx ← read 1 in cc'),
+                      ('(Nat → {r} Nat) → {Know | r} Nat', 'λ ff → xx ← read 1 in ff xx')]:
+        assert 'Test.aa' in pipeline(_KNOW + f'let aa : {sig} = {body}\n'), sig
+    check_error(_KNOW + 'let aa : ({r} Nat) → {Know} Nat = λ cc → xx ← cc in read xx\n',
+                "'r' is not in the row")
+
+
+def test_113_closed_parameter_rows_widen_at_use():
+    for sig, body in [('({} Nat) → {Know} Nat', 'λ cc → xx ← cc in read xx'),
+                      ('({Know} Nat) → {Know, Observe} Nat', 'λ cc → xx ← cc in peek xx'),
+                      ('({} Nat) → {} Nat',
+                       'λ cc → handle cc {\n  | return rr → rr\n  | read qq kk → kk 1\n}')]:
+        assert 'Test.aa' in pipeline(_KNOW + f'let aa : {sig} = {body}\n'), sig
+
+
+def test_113_constructor_field_row_variable_must_be_a_parameter():
+    check_error('type Box = | MkBox (Nat → {r} Nat)\n',
+                "row variable 'r' must be a parameter of type Box")
+
+
+def test_113_instance_method_row_variable_is_rigid():
+    src = (_KNOW + 'class Go a {\n  go : a → {r} Nat\n}\n'
+           'instance Go Nat {\n  go = λ nn → read nn\n}\n')
+    check_error(src, "effect row variable 'r'")
+
+
+def test_113_mutual_recursion_generalises_a_partners_row_variable():
+    src = ('let pa : Nat → ({r} Nat) → {r} Nat = λ nn cc → match nn {\n'
+           '  | 0 → cc\n  | mm → qa 0 cc\n}\n'
+           'let qa = λ nn cc → pa nn cc\n'
+           'let main : Nat = run (qa 0 (pure 1))\n')
+    assert 'Test.main' in pipeline(src)
+
+
+def test_113_handler_coverage_follows_the_first_arm():
+    # The runtime takes the first arm for an operation.
+    once_first = ('let aa : Nat = run (handle (xx ← read 1 in read xx) {\n'
+                  '  | return rr → rr\n  | once read qq kk → kk 10\n'
+                  '  | read qq kk → kk 20\n})\n')
+    check_error(_KNOW + once_first, 'closed effect row missing: Know')
+    deep_first = once_first.replace('  | once read qq kk → kk 10\n  | read qq kk → kk 20\n',
+                                    '  | read qq kk → kk 20\n  | once read qq kk → kk 10\n')
+    assert 'Test.aa' in pipeline(_KNOW + deep_first)
+
+
+def test_113_once_arm_that_drops_its_continuation_discharges():
+    src = ('let aa : Nat = run (handle (xx ← read 42 in pure 0) {\n'
+           '  | return rr → rr\n  | once read vv kk → vv\n})\n')
+    assert 'Test.aa' in pipeline(_KNOW + src)
+
+
+def test_113_signature_type_variable_is_rigid():
+    # `a` is chosen by the caller, so the body cannot return a
+    # computation (or a Nat) for it.
+    check_error(_KNOW + 'let bad : Nat → a = λ nn → read nn\n', 'cannot unify')
+    check_error('let bad : Nat → a = λ nn → nn\n', "cannot unify 'a' with 'Nat'")
+    assert 'Test.idf' in pipeline('let idf : a → a = λ xx → xx\n')
+
+
+def test_113_constraint_after_forall_is_kept():
+    src = ('class Eqq a {\n  eqq : a → a → Bool\n}\n'
+           'let same : ∀ a. Eqq a => a → a → Bool = λ xx yy → eqq xx yy\n')
+    assert ty_of(src, 'same').constraints
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    'codegen: a deep resume from an arm whose op tag is > 0 reinstalls the '
+    'handler through N(0) inside a lifted tag-chain law, so the next '
+    'operation gets stuck (bootstrap/codegen.py _compile_dispatch_fn; #126)'))
+def test_113_state_handler_runs():
+    from bootstrap.codegen import compile_program
+    from dev.harness.eval import bevaluate
+    src = ('eff St {\n  get : Nat → Nat\n  put : Nat → Nat\n}\n'
+           'let main : Nat = run (handle (xx ← get 0 in yy ← put 9 in zz ← get 0 in pure zz) {\n'
+           '  | return rr → λ st → rr\n'
+           '  | get uu kk → λ st → kk st st\n'
+           '  | put nw kk → λ st → kk 0 nw\n'
+           '}) 6\n')
+    pipeline(src)
+    prog = parse(lex(src, '<test>'), '<test>')
+    resolved, _ = resolve(prog, 'Test', {}, '<test>')
+    assert bevaluate(compile_program(resolved, 'Test')['Test.main']) == 9
 
 
 # ---------------------------------------------------------------------------

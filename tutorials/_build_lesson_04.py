@@ -3,14 +3,9 @@
 Build script for tutorials/04-effects-and-handlers.ipynb. See
 tutorials/_build_lesson_01.py for the pattern.
 
-Effects are a real Gallowglass feature but running effectful
-computations interactively from kernel cells requires a `run`
-helper the typechecker doesn't currently expose. This lesson
-covers the *syntax* (effect declarations, type annotations with
-effect rows, handler shape, the `External` effect for VM
-boundaries, the `Abort` invariant) and stops short of executing
-handler results — that's noted explicitly so a reader doesn't try
-to run cells that won't.
+This lesson covers effect declarations, type annotations with
+effect rows, the handler shape, `run`, the `External` effect for VM
+boundaries, and the `Abort` invariant.
 """
 
 from __future__ import annotations
@@ -36,11 +31,8 @@ row; an exception-raising function carries `Exn`. The compiler \
 discharges effects through `handle` expressions.
 
 This lesson covers the surface syntax — declarations, signatures, \
-the `handle` shape — plus the design rule that makes the system \
-honest. The runtime story has one wrinkle the kernel doesn\'t \
-expose interactively yet (running a CPS-encoded handler result \
-needs a helper the typechecker doesn\'t know about); that\'s noted \
-explicitly below.
+the `handle` shape, `run` — plus the design rule that makes the \
+system honest.
 
 This lesson assumes you\'ve worked through the previous three.'''),
 
@@ -88,16 +80,16 @@ This lesson assumes you\'ve worked through the previous three.'''),
            '`{∅ | r} Nat`, a CPS-encoded computation that, when '
            'run, would discharge the `Counter` effect and produce '
            '`42`.\n\n'
-           '**Wrinkle:** the kernel doesn\'t currently expose the '
-           '`run` helper that takes a CPS computation and produces '
-           'its underlying value. So evaluating `result` directly '
-           'in a cell shows the unrun computation as a Law, not '
-           'the integer it would compute to. The `tests/bootstrap/'
-           'test_codegen.py` suite exercises `run` via a Python '
-           'helper; making it accessible from cells is forward '
-           'work.\n\n'
-           'You can still see the result\'s structure:'),
+           'A handler removes effects from the row, but its result '
+           'is still a computation: evaluating `result` directly '
+           'shows the CPS-encoded computation as a Law, not the '
+           'integer it computes to:'),
     ('code', 'result'),
+    ('md', '`run` takes a computation whose row is empty and '
+           'produces its value. Its type is `{} a → a`, so the type '
+           'checker rejects `run` on a computation that still has an '
+           'effect to perform:'),
+    ('code', 'run result'),
 
     ('md', '## The `External` effect — VM boundaries\n\n'
            'Operations that cross the VM boundary (filesystem, '
@@ -144,8 +136,7 @@ This lesson assumes you\'ve worked through the previous three.'''),
            'for the formal row-typing rules. The `tests/bootstrap/'
            'test_codegen.py::test_eff_*` tests are the most '
            'compact illustration of the CPS encoding the bootstrap '
-           'uses, including the `run` helper that\'s missing from '
-           'the kernel today.\n\n'
+           'uses.\n\n'
            'You\'ve now worked through the four core notebooks: '
            'declarations and pattern matching (lesson 1), '
            'typeclasses (lesson 2), Glass IR (lesson 3), and '
