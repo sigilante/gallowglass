@@ -572,7 +572,11 @@ let test_diff  : Nat = same (Cons 1 Nil) (Cons 2 Nil)
 
 
 def test_constrained_instance_encoding():
-    """Constrained instance (Eq a => Eq List) compiles with extra dict arity."""
+    """Constrained instance (Eq a => Eq List) compiles with extra dict arity.
+
+    The tail comparison is not `eq t t2`: inside a constrained instance a
+    call of its own method at its own type is refused (#133); it used to
+    compile to the element's `eq` applied to lists."""
     src = '''\
 class Eq a {
   eq : a → a → Nat
@@ -597,7 +601,7 @@ instance Eq a => Eq List {
     | Nil → match ys { | Nil → 1 | _ → 0 }
     | Cons h t → match ys {
       | Nil → 0
-      | Cons h2 t2 → match (eq h h2) { | 0 → 0 | _ → eq t t2 }
+      | Cons h2 t2 → match (eq h h2) { | 0 → 0 | _ → 1 }
     }
   }
 }

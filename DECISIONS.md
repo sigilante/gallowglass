@@ -932,6 +932,16 @@ for two things) stays open.
   `Bool` against `0`) is tolerated and records none.
 - Constrained mutual recursion is refused: the shared-row encoding
   (`_compile_mutual_scc`) never passed dictionaries.
+- Inside a constrained instance, a call of its own method at its own type
+  (`eq tl tl'` in `Eq a => Eq List`) is refused: the method name is bound
+  to the context's dictionary, and the instance applied to its own
+  context is not expressible there yet.  It used to compile to the
+  element's method applied to the whole value.  The prelude already
+  recurses through a helper (`list_eq_go`).
+- Instance bodies are now type-checked at the instance's type (the class
+  variable is the head applied to fresh types) and against an imported
+  class's methods, which they never were; instance lookup checks the
+  instance's class, not only its short name.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
   has no type checker and keeps the first-argument rule, so it would
   miscompile the multi-variable cases the bootstrap now compiles.  No

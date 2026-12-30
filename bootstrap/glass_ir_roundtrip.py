@@ -255,8 +255,9 @@ def roundtrip_module(mb: ModuleBuild,
         return out
 
     diff = first_difference(norm(mb.resolved), norm(doc.program))
-    slots = (first_difference(forgotten_slots(mb.resolved), forgotten_slots(doc.program),
-                              'slots')
+    expand = mb.compiler._expand_superclass_constraints
+    slots = (first_difference(forgotten_slots(mb.resolved, expand),
+                              forgotten_slots(doc.program, expand), 'slots')
              or misqualified(doc.written_names, mb))
     try:
         # The parsed text shows every dictionary; the build's evidence is
@@ -272,12 +273,17 @@ def roundtrip_module(mb: ModuleBuild,
     return RoundTrip(mb.module, text, diff, bad, None, slots)
 
 
-def forgotten_slots(prog) -> list:
+def forgotten_slots(prog, expand=None) -> list:
     """What PLAN does not record, per declaration: contract kinds and
     predicates; type, effect, external
     and class declarations whole; instance heads.  Elaboration rewrites
     only expressions in bodies, so these must come back from the text
-    exactly as the resolver produced them."""
+    exactly as the resolver produced them.
+
+    `expand` (the compiler's superclass expansion) normalises an instance
+    context: Glass IR names a dictionary for each superclass too
+    (`(eq_a : Eq a), (ord_a : Ord a) =>` for `Ord a =>`), which reads back
+    as the expanded context, the same instance."""
     out = []
     for d in prog.decls:
         if isinstance(d, A.DeclLet):
@@ -288,8 +294,9 @@ def forgotten_slots(prog) -> list:
         elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass, A.DeclExt)):
             out.append(strip_locs(d))
         elif isinstance(d, A.DeclInst):
+            cs = expand(d.constraints) if expand is not None else d.constraints
             out.append(('instance', d.class_name, strip_locs(d.type_args),
-                        strip_locs(d.constraints)))
+                        strip_locs(cs)))
     return out
 
 

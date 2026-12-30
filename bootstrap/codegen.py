@@ -316,9 +316,10 @@ class Compiler:
         # Constrained lets: fq → [(class_fq, type var)], its dictionary
         # parameters in order (superclass-expanded), across modules.
         self._constrained_vars: dict[str, list] = dict(pre_constrained or {})
-        # Constrained instances: 'M.inst_C_T' → [(class_fq, type var)], the
+        # Instances: 'M.inst_C_T' → (class fq, [(class_fq, type var)]), its
+        # class (instance names carry only the class's short name) and the
         # dictionaries its methods take first, across modules.
-        self._inst_contexts: dict[str, list] = dict(pre_inst_contexts or {})
+        self._inst_contexts: dict[str, tuple] = dict(pre_inst_contexts or {})
         # SCC groups: list of lists of FQ names (multi-member SCCs only)
         self.scc_groups: list[list[str]] = []
         # Register builtin constructors from scope resolver.
@@ -971,7 +972,7 @@ class Compiler:
         inst_base, keys = self._instance_keys(class_fq, type_key, loc,
                                               self._type_fq(ty))
         subs = []
-        contexts = self._inst_contexts.get(inst_base, [])
+        contexts = self._inst_contexts.get(inst_base, (class_fq, []))[1]
         if contexts:
             args = []
             head = ty
@@ -1033,6 +1034,9 @@ class Compiler:
 
         def fits(key: str) -> bool:
             mod = key[:key.index('.inst_')]
+            info = self._inst_contexts.get(f'{mod}.inst_{class_short}_{type_key}')
+            if info is not None and info[0] != class_fq:
+                return False    # an instance of another class of this name
             return (type_mod is None or mod == type_mod
                     or (mod, type_key) not in declared)
 
@@ -1134,6 +1138,18 @@ class Compiler:
             from bootstrap.typecheck import TMeta
             open_type = isinstance(ty, TMeta) and ty.ref is None
             own_key = frame[1].rsplit('_', 1)[-1]
+            if class_fq == frame[3] and not open_type and \
+                    self._type_to_instance_key(ty) == own_key and frame[2]:
+                # The instance's own method at its own type, inside a
+                # constrained instance: it would need the instance applied
+                # to its own context, which the by-name binding (the
+                # context's method) cannot express.
+                raise CodegenError(
+                    f'codegen: a constrained instance cannot yet call its own '
+                    f'method {str(expr.name)!r} at its own type; use a helper '
+                    f'function that takes the element method as an argument '
+                    f'(as Core.List does with list_eq_go)',
+                    getattr(expr, 'loc', None))
             if class_fq == frame[3] and (
                     open_type or self._type_to_instance_key(ty) == own_key):
                 return None
@@ -1165,6 +1181,17 @@ class Compiler:
             return out
         return self._evidence_locals(expr)
 
+    def _reads_by_evidence(self, expr: Any) -> bool:
+        """A class-method use compiled through evidence does not read the
+        local its name is bound to (inside an instance, the context
+        dictionary), so capture analysis must not count that name."""
+        if self.evidence is None:
+            return False
+        try:
+            return self._method_dict(expr) is not None
+        except CodegenError:
+            return False
+
     def _evidence_locals(self, expr: Any) -> list:
         """Dictionary parameters a use reads through its evidence."""
         if self.evidence is None or not isinstance(expr, ExprVar):
@@ -1175,6 +1202,8 @@ class Compiler:
                 evs = self._call_dicts(fq, expr, None)
             else:
                 md = self._method_dict(expr)
+                if md is not None and md[0][0] == 'param':
+                    return [md[0][3][md[1]]]     # the one method it reads
                 evs = [md[0]] if md is not None else []
         except CodegenError:
             return []     # compiling the use reports it
@@ -1232,8 +1261,8 @@ class Compiler:
                     f'codegen: instance {decl.class_name} {type_key}: a context '
                     f'over more than one type variable is not supported yet '
                     f'(#133)', getattr(decl, 'loc', None))
-            self._inst_contexts[f'{self.module}.inst_{decl.class_name}_{type_key}'] = [
-                (cfq, var) for cfq, var, _m, _n in frame]
+        self._inst_contexts[f'{self.module}.inst_{decl.class_name}_{type_key}'] = (
+            class_fq, [(cfq, var) for cfq, var, _m, _n in frame])
         saved_frame = self._dict_frame
         self._dict_frame = ('inst', f'{self.module}.inst_{decl.class_name}_{type_key}',
                             frame, class_fq)
@@ -2161,7 +2190,8 @@ class Compiler:
         """Recursively collect free variable names."""
         if isinstance(expr, ExprVar):
             name = str(expr.name)
-            if name in env.locals and name not in bound:
+            if (name in env.locals and name not in bound
+                    and not self._reads_by_evidence(expr)):
                 found.add(name)
             for dn in self._implicit_names(expr):
                 if dn in env.locals and dn not in bound:
@@ -3597,7 +3627,8 @@ class Compiler:
         """Collect all ExprVar names referenced in expr, and the dictionary
         parameters its uses read implicitly (`_implicit_names`)."""
         if isinstance(expr, ExprVar):
-            names.add(str(expr.name))
+            if not self._reads_by_evidence(expr):
+                names.add(str(expr.name))
             names.update(self._implicit_names(expr))
         elif isinstance(expr, ExprDictArg):
             names.update(self._implicit_names(expr))

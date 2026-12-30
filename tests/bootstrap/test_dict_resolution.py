@@ -444,3 +444,67 @@ let od : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → 0 | k
 '''
     with pytest.raises(CodegenError, match='constrained mutual recursion is not supported'):
         build(src)
+
+
+def test_constrained_instance_recursing_at_its_own_type_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+type Ls a = | Ni | Co a (Ls a)
+instance Size a => Size Ls {
+  size = λ xs → match xs { | Ni → 100 | Co h tl → size tl }
+}
+'''
+    with pytest.raises(CodegenError, match='cannot yet call its own method'):
+        build(src)
+
+
+def test_superclass_method_at_the_instance_type_inside_an_instance():
+    # Instance bodies are checked at the instance's type, so `eqq p q`
+    # on boxes is Eqq Box, not the element's Eqq Nat.
+    src = BOX + '''\
+class Eqq a {
+  eqq : a → a → Nat
+}
+class Eqq a => Ordd a {
+  ltt : a → a → Nat
+}
+instance Eqq Nat {
+  eqq = λ x y → 1
+}
+instance Ordd Nat {
+  ltt = λ x y → 2
+}
+instance Eqq Box {
+  eqq = λ x y → 9
+}
+instance Ordd a => Ordd Box {
+  ltt = λ p q → eqq p q
+}
+let tt : Nat = ltt (MkBox 0) (MkBox 0)
+'''
+    assert value(src, 'tt') == 9
+
+
+def test_same_named_classes_in_two_modules_keep_their_instances():
+    lib = '''class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → %d
+}
+let %s : ∀ a. Size a => a → Nat = λ x → size x
+'''
+    user = '''use A unqualified { m1 }
+use B unqualified { m2 }
+let t1 : Nat = m1 0
+let t2 : Nat = m2 0
+'''
+    corpus = build_corpus([('A', lib % (1, 'm1')), ('B', lib % (2, 'm2')),
+                           ('Test', user)])
+    assert evaluate(corpus[-1].compiled['Test.t1']) == 1
+    assert evaluate(corpus[-1].compiled['Test.t2']) == 2
+    own = (lib % (2, 'mm')) + '''use A unqualified { m1 }
+let tt : Nat = m1 0
+'''
+    corpus = build_corpus([('A', lib % (1, 'm1')), ('Test', own)])
+    assert evaluate(corpus[-1].compiled['Test.tt']) == 1

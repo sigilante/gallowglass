@@ -590,7 +590,8 @@ so future sessions can pick up where the current one stopped.)
       is refused (`_compile_mutual_scc` never passed dictionaries).
       (d) Constrained code in a module with any type error is a codegen
       error (it was compiled by guess before); the error quotes the type
-      error.
+      error. (e) Inside a constrained instance, a call of its own method
+      at its own type is refused (it compiled to the element's method).
 
 - [ ] **D15. The notebook kernel and MCP server pin nullary
       constructors.** `load_prelude` (`bootstrap/mcp_server.py`) and

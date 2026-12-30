@@ -689,10 +689,19 @@ let via_lambda : ∀ a. Size a => a → Nat = λ x → apf (λ n → measure x)
 let rec_go : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → rec_go k x }
 '''
 
-NESTED = '''use Core.Nat unqualified { Eq, eq }
+NESTED = '''use Core.Nat unqualified { Eq, eq, Ord, lt }
 use Core.List unqualified { List, Nil, Cons }
+use Core.Option unqualified { Option, Some, None }
 let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
 let tt : Bool = same (Cons 1 Nil) (Cons 1 Nil)
+let is : ∀ a. Eq a => a → Option a → Bool = λ x o → match o { | None → False | Some v → eq v x }
+type Box a = | MkBox a
+instance Eq a => Eq Box {
+  eq = λ p q → match p { | MkBox v → eq 0 1 }
+}
+instance Ord a => Ord Box {
+  lt = λ p q → match p { | MkBox x → match q { | MkBox y → lt x y } }
+}
 '''
 
 

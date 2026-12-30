@@ -1652,19 +1652,46 @@ class TypeChecker:
                 self.ast_to_mono(first_arg, {}), self)
             self.instance_db.setdefault(class_fq, set()).add(con_name)
 
+        # The class may be imported; its methods' schemes are in
+        # method_class.  Each body is checked at the instance's type: the
+        # class variable is the head constructor applied to fresh types
+        # (`Eq List` checks `eq` at `List ?a → List ?a → Bool`), so the
+        # uses in it carry evidence at the right types (#133).
+        resolved_fq = self._class_fq(decl.class_name) or class_fq
+        class_mod = resolved_fq.rsplit('.', 1)[0]
+        head = self._instance_head_type(decl)
         for member in decl.members:
             if not isinstance(member, InstanceMember):
                 continue
-            # Check method body type-checks
-            method_scheme = methods.get(member.name)
+            mc = self.method_class.get(f'{class_mod}.{member.name}')
+            method_scheme = mc[2] if mc else methods.get(member.name)
             if method_scheme is not None:
-                expected_mono = self._instantiate(method_scheme)
+                if mc is not None and head is not None:
+                    sub = {v: self.fresh() for v in method_scheme.vars}
+                    sub[mc[1]] = head
+                    expected_mono = self._replace_bounds(method_scheme.body, sub)
+                else:
+                    expected_mono = self._instantiate(method_scheme)
                 body_ty = self.infer({}, member.body)
                 self.unify(expected_mono, body_ty, decl.loc)
             else:
                 # Method not in class — scope checker would have caught this;
                 # just infer the body to catch internal errors
                 self.infer({}, member.body)
+
+    def _instance_head_type(self, decl: DeclInst) -> Any:
+        """An instance's type: its head constructor applied to a fresh
+        type per parameter, or None if it cannot be read."""
+        if not decl.type_args:
+            return None
+        try:
+            ty = self.ast_to_mono(decl.type_args[0], {})
+        except TypecheckError:
+            return None
+        if isinstance(ty, TCon):
+            for _ in range(self.type_arity.get(ty.name, 0)):
+                ty = TApp(ty, self.fresh())
+        return ty
 
     # ------------------------------------------------------------------ #
     # Public API                                                           #
