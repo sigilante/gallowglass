@@ -609,14 +609,30 @@ type PlanVal =
                                     -- invocation, only for handler dispatch).
                                     -- Mirrors Python's effect_op_tags dict
                                     -- (bootstrap/codegen.py L754).
+  | PPrim Nat (Pair Nat Nat)        -- PLAN v1 named primitive (target.prim):
+                                    -- (op space, (name, arity)); op space 66
+                                    -- is BPLAN, 82 RPLAN (the numbers of
+                                    -- Reaver's gateway pins).  Made only in
+                                    -- dialect 1, by cg_make_gateway_prim and
+                                    -- cg_elim, where Reaver's PLAN calls the
+                                    -- op through its gateway pin.  A v1 op is
+                                    -- a marduk.v1 value the self-host cannot
+                                    -- build; the tree gate
+                                    -- (tests/compiler/test_selfhost_tree.py)
+                                    -- reads the marker as V1Target.prim does.
+                                    -- The emitters print '!' for it: Plan
+                                    -- Assembler is Reaver's, dialect 0 only.
 
--- Compilation environment (4 fields → nested Pairs)
+-- Compilation environment (5 fields → nested Pairs)
 -- globals : List (Pair Nat PlanVal)
 -- locals  : List (Pair Nat Nat)
 -- arity   : Nat
 -- self_ref: Option Nat
+-- dialect : Nat — how law bodies are spelled: 0 = Reaver's PLAN, 1 = PLAN v1
+--           (bootstrap/target.py, target_v1.py).  Fixed for a whole
+--           compile_program_in call; every env made during it copies it.
 type CEnv =
-  | MkCEnv (Pair (List (Pair Nat PlanVal)) (List (Pair Nat Nat))) (Pair Nat (Option Nat))
+  | MkCEnv (Pair (List (Pair Nat PlanVal)) (List (Pair Nat Nat))) (Pair Nat (Pair (Option Nat) Nat))
 
 -- =====================================================================
 -- End of Core Utilities
@@ -3690,31 +3706,40 @@ let cenv_self : CEnv → Option Nat
   = λ env →
       match env {
         | MkCEnv _ q →
-            match q { | MkPair _ s → s }
+            match q { | MkPair _ sd → match sd { | MkPair s _ → s } }
       }
 
-let cenv_empty : CEnv
-  = MkCEnv (MkPair Nil Nil) (MkPair 0 None)
+let cenv_dialect : CEnv → Nat
+  = λ env →
+      match env {
+        | MkCEnv _ q →
+            match q { | MkPair _ sd → match sd { | MkPair _ d → d } }
+      }
 
-let cenv_make : List (Pair Nat PlanVal) → List (Pair Nat Nat) → Nat → Option Nat → CEnv
-  = λ g l a s → MkCEnv (MkPair g l) (MkPair a s)
+-- cenv_empty_in: the empty env for dialect d.
+let cenv_empty_in : Nat → CEnv
+  = λ d → MkCEnv (MkPair Nil Nil) (MkPair 0 (MkPair None d))
+
+-- cenv_make: an env with the given fields and the dialect of `env`.
+let cenv_make : CEnv → List (Pair Nat PlanVal) → List (Pair Nat Nat) → Nat → Option Nat → CEnv
+  = λ env g l a s → MkCEnv (MkPair g l) (MkPair a (MkPair s (cenv_dialect env)))
 
 let cenv_set_arity : CEnv → Nat → CEnv
-  = λ env a → cenv_make (cenv_globals env) (cenv_locals env) a (cenv_self env)
+  = λ env a → cenv_make env (cenv_globals env) (cenv_locals env) a (cenv_self env)
 
 let cenv_set_self : CEnv → Option Nat → CEnv
-  = λ env s → cenv_make (cenv_globals env) (cenv_locals env) (cenv_arity env) s
+  = λ env s → cenv_make env (cenv_globals env) (cenv_locals env) (cenv_arity env) s
 
 let cenv_bind_local : CEnv → Nat → Nat → CEnv
   = λ env name idx →
-      cenv_make (cenv_globals env)
+      cenv_make env (cenv_globals env)
                 (assoc_insert name idx (cenv_locals env))
                 (cenv_arity env)
                 (cenv_self env)
 
 let cenv_bind_global : CEnv → Nat → PlanVal → CEnv
   = λ env name val →
-      cenv_make (assoc_insert name val (cenv_globals env))
+      cenv_make env (assoc_insert name val (cenv_globals env))
                 (cenv_locals env)
                 (cenv_arity env)
                 (cenv_self env)
@@ -3752,7 +3777,7 @@ let cenv_mark_top_of_law : CEnv → CEnv
 -- cenv_clear_top_of_law: drop the top_of_law marker.  Called by
 -- `cg_dispatch`'s chokepoint when entering a non-let, non-pin expression.
 let cenv_clear_top_of_law : CEnv → CEnv
-  = λ env → cenv_make (cenv_globals env)
+  = λ env → cenv_make env (cenv_globals env)
                       (assoc_remove nn_top_of_law (cenv_locals env))
                       (cenv_arity env)
                       (cenv_self env)
@@ -3909,15 +3934,120 @@ let cg_quote_nat : Nat → Nat → PlanVal
         | _ → PNat k                    -- top level: bare nat is safe
       }
 
--- cg_bapp: A(A(N(0), f), x) — application inside a law body
-let cg_bapp : PlanVal → PlanVal → PlanVal
-  = λ f x → PApp (PApp (PNat 0) f) x
+-- -------------------------------------------------------------------
+-- Body dialects.  `dia` (cenv_dialect) says how a law body is spelled:
+-- 0 = Reaver's PLAN (bootstrap/target.py ReaverTarget), 1 = PLAN v1
+-- (bootstrap/target_v1.py V1Target).  Quotes `(0 x)` are the same in both.
+-- -------------------------------------------------------------------
+
+-- pv_fun / pv_arg: the halves of a PApp.  Call them only on a PApp: the
+-- bootstrap compiles `| PApp .. → .. | _ → v` so that any unary
+-- constructor (PNat and PPin included) returns 0, not v (issue #120; the
+-- subst_reaver note below).
+let pv_fun : PlanVal → PlanVal
+  = λ v → match v { | PApp f _ → f | _ → v }
+
+let pv_arg : PlanVal → PlanVal
+  = λ v → match v { | PApp _ x → x | _ → PNat 0 }
+
+-- pv_head_is: 1 if v is PNat k applied to zero or more items.
+let pv_head_is : Nat → PlanVal → Nat
+  = λ k v →
+      match (planval_is_app v) {
+        | 0 →
+            match (planval_is_nat v) {
+              | 0 → 0
+              | _ → nat_eq (planval_get_nat v) k
+            }
+        | _ → pv_head_is k (pv_fun v)
+      }
+
+-- pv_is_form: 1 if v is (k a b ..), PNat k applied to at least two items:
+-- a call for k = 0, a let table for k = 1 (target_v1._is_call, _is_table).
+let pv_is_form : Nat → PlanVal → Nat
+  = λ k v →
+      match (planval_is_app v) {
+        | 0 → 0
+        | _ →
+            match (planval_is_app (pv_fun v)) {
+              | 0 → 0
+              | _ → pv_head_is k v
+            }
+      }
+
+-- pv_is_memo: 1 if v is (1 x).
+let pv_is_memo : PlanVal → Nat
+  = λ v →
+      match (planval_is_app v) {
+        | 0 → 0
+        | _ →
+            match (planval_is_nat (pv_fun v)) {
+              | 0 → 0
+              | _ → nat_eq (planval_get_nat (pv_fun v)) 1
+            }
+      }
+
+-- pv_share: a call argument or let binding in v1.  A call is shared as
+-- the memo (1 x): v1 passes arguments by name, and only a memo is
+-- evaluated once (V1Target._share).
+let pv_share : PlanVal → PlanVal
+  = λ x →
+      match (pv_is_form 0 x) {
+        | 0 → x
+        | _ → PApp (PNat 1) x
+      }
+
+-- pv_table_cons: (1 d .. r) → (1 b d .. r).
+let pv_table_cons : PlanVal → PlanVal → PlanVal
+  = λ b v →
+      match (planval_is_app (pv_fun v)) {
+        | 0 → PApp (PApp (pv_fun v) b) (pv_arg v)
+        | _ → PApp (pv_table_cons b (pv_fun v)) (pv_arg v)
+      }
+
+-- cg_bapp: the call `f x` inside a law body (target.call).
+--   Reaver: (0 f x), so f x y is (0 (0 f x) y).
+--   v1:     one flat spine, f x y is (0 f x y); a call argument is shared.
+let cg_bapp : Nat → PlanVal → PlanVal → PlanVal
+  = λ dia f x →
+      match dia {
+        | 0 → PApp (PApp (PNat 0) f) x
+        | _ →
+            match (pv_is_form 0 f) {
+              | 0 → PApp (PApp (PNat 0) f) (pv_share x)
+              | _ → PApp f (pv_share x)
+            }
+      }
+
+-- cg_let: bind rhs to the next variable in body, at the top of a law body
+-- (target.let).  Reaver: (1 rhs body).  v1: one flat table (1 d .. r),
+-- each binding shared.
+let cg_let : Nat → PlanVal → PlanVal → PlanVal
+  = λ dia rhs body →
+      match dia {
+        | 0 → PApp (PApp (PNat 1) rhs) body
+        | _ →
+            match (pv_is_form 1 body) {
+              | 0 → PApp (PApp (PNat 1) (pv_share rhs)) body
+              | _ → pv_table_cons (pv_share rhs) body
+            }
+      }
+
+-- cg_const: a global's value (pin, law or App) placed in a law body
+-- (target.const).  Reaver reads anything that is not a nat, call or quote
+-- as a constant; v1 needs the quote.
+let cg_const : Nat → PlanVal → PlanVal
+  = λ dia x →
+      match dia {
+        | 0 → x
+        | _ → PApp (PNat 0) x
+      }
 
 -- cg_apply: bapp in law body, direct PApp at top level
-let cg_apply : PlanVal → PlanVal → Nat → PlanVal
-  = λ f x arity →
+let cg_apply : Nat → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia f x arity →
       match (nat_eq arity 0) {
-        | 0 → cg_bapp f x
+        | 0 → cg_bapp dia f x
         | _ → PApp f x
       }
 
@@ -3925,29 +4055,56 @@ let cg_apply : PlanVal → PlanVal → Nat → PlanVal
 let cg_ensure_pin : PlanVal → PlanVal
   = λ v → match v { | PPin _ → v | _ → PPin v }
 
--- cg_build_op2: BPLAN-66-wrapped Elim dispatch — ((#pin 66) (Elim id id id z m scr))
--- Mirrors bootstrap/codegen.py::_elim_app (arity=0) / _elim_body (arity>0).
--- The Pin'd nat 66 is BPLAN's named-op gateway ('B'); the inner head is the
--- name nat for "Elim", which Reaver's `op 66` dispatch decodes back to the
--- 6-arg Elim primitive. Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so
--- the legacy `(#pin 2) ...` direct-dispatch form would fire after one arg.
-let cg_build_op2 : PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ z m scr arity →
+-- cg_elim_v1: Elim id id app_fn z m scr in v1 (target_v1.elim_top,
+-- elim_body): the Elim op applied directly at top level; in a law body, a
+-- call of the quoted op.
+let cg_elim_v1 : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ app_fn z m scr arity →
+      let elim = PPrim 66 (MkPair 1835625541 6) in   -- "Elim"
+      let id_pin = PPin id_law in
+      match (nat_eq arity 0) {
+        | 0 →
+            cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1 (cg_bapp 1
+              (PApp (PNat 0) elim) id_pin) id_pin) app_fn) z) m) scr
+        | _ → PApp (PApp (PApp (PApp (PApp (PApp elim id_pin) id_pin) app_fn) z) m) scr
+      }
+
+-- cg_elim_reaver: cg_elim for Reaver's PLAN, BPLAN-66-wrapped —
+-- ((#pin 66) (Elim id id app_fn z m scr)).  Mirrors bootstrap/codegen.py::
+-- _elim_app (arity=0) / _elim_body (arity>0).  The Pin'd nat 66 is BPLAN's
+-- named-op gateway ('B'); the inner head is the name nat for "Elim", which
+-- Reaver's `op 66` dispatch decodes back to the 6-arg Elim primitive.
+-- Reaver's runtime hardcodes `arity (P _ _ _) = 1`, so the legacy
+-- `(#pin 2) ...` direct-dispatch form would fire after one arg.
+let cg_elim_reaver : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ app_fn z m scr arity →
       let bplan_pin = PPin (PNat 66) in
       let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
       let id_pin = PPin id_law in
       match (nat_eq arity 0) {
         | 0 →
-            -- Body context: quote-wrap constants, build via cg_bapp.
             let name_quoted = PApp (PNat 0) elim_head in
             let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp (cg_bapp (cg_bapp (cg_bapp (cg_bapp (cg_bapp name_quoted id_pin) id_pin) id_pin) z) m) scr in
-            cg_bapp bplan_quoted inner
+            let inner = cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 (cg_bapp 0 name_quoted id_pin) id_pin) app_fn) z) m) scr in
+            cg_bapp 0 bplan_quoted inner
         | _ →
-            -- Top level: direct App spine; outer wrap is the BPLAN-66 pin.
-            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) id_pin) z) m) scr in
+            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) app_fn) z) m) scr in
             PApp bplan_pin inner
       }
+
+-- cg_elim: Elim id id app_fn z m scr — case on scr: a nat (z, or m of its
+-- predecessor) or an App (app_fn); pins and laws go to id.  In law-body
+-- position when arity > 0.  target.elim_top / elim_body.
+let cg_elim : Nat → PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia app_fn z m scr arity →
+      match dia {
+        | 0 → cg_elim_reaver app_fn z m scr arity
+        | _ → cg_elim_v1 app_fn z m scr arity
+      }
+
+-- cg_build_op2: cg_elim with id for the App case (a nat dispatch).
+let cg_build_op2 : Nat → PlanVal → PlanVal → PlanVal → Nat → PlanVal
+  = λ dia z m scr arity → cg_elim dia (PPin id_law) z m scr arity
 
 -- cg_b_decimal_go: build the LE-packed-bytes nat of n's decimal digits.
 -- `acc` accumulates digits from least-significant up; `shift` is the byte
@@ -3977,49 +4134,19 @@ let cg_b_decimal : Nat → Nat
         | _ → 0x30
       }
 
--- cg_build_reflect_dispatch: BPLAN-66-wrapped Elim with custom app handler —
--- ((#pin 66) (Elim id id app_fn z m scr)).  Same shape as cg_build_op2 but
--- `app_fn` replaces the `id` handler for the App case (used by reflect/show).
-let cg_build_reflect_dispatch : PlanVal → PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ app_fn z m scr arity →
-      let bplan_pin = PPin (PNat 66) in
-      let elim_head = PNat 1835625541 in  -- nn_bplan_Elim ("Elim" packed LE; see line 5484)
-      let id_pin = PPin id_law in
-      match (nat_eq arity 0) {
-        | 0 →
-            let name_quoted = PApp (PNat 0) elim_head in
-            let bplan_quoted = PApp (PNat 0) bplan_pin in
-            let inner = cg_bapp (cg_bapp (cg_bapp (cg_bapp (cg_bapp (cg_bapp name_quoted id_pin) id_pin) app_fn) z) m) scr in
-            cg_bapp bplan_quoted inner
-        | _ →
-            let inner = PApp (PApp (PApp (PApp (PApp (PApp elim_head id_pin) id_pin) app_fn) z) m) scr in
-            PApp bplan_pin inner
-      }
-
--- cg_build_reflect_app: Case_(id, id, app_fn, z, const2(0), scr)
--- used when App branch is the real handler and Nat cases are trivial
-let cg_build_reflect_app : PlanVal → PlanVal → PlanVal → Nat → PlanVal
-  = λ app_fn z scr arity →
-      let const2_pin = PPin const2_law in
-      let m = match (nat_eq arity 0) {
-                | 0 → cg_bapp const2_pin (PApp (PNat 0) (PNat 0))
-                | _ → PApp const2_pin (PNat 0)
-              } in
-      cg_build_reflect_dispatch app_fn z m scr arity
-
 -- cg_apply_params: bapp acc to N(idx), N(idx+1), ..., N(max)
-let cg_apply_params : PlanVal → Nat → Nat → PlanVal
-  = λ acc idx max →
+let cg_apply_params : Nat → PlanVal → Nat → Nat → PlanVal
+  = λ dia acc idx max →
       match (lte idx max) {
         | 0 → acc
-        | _ → cg_apply_params (cg_bapp acc (PNat idx)) (add idx 1) max
+        | _ → cg_apply_params dia (cg_bapp dia acc (PNat idx)) (add idx 1) max
       }
 
 -- cg_build_constructor_body: law body for constructor (tag, n_fields)
 -- Always uses quote form for tag since tag <= n_fields in any sane type
-let cg_build_constructor_body : Nat → Nat → PlanVal
-  = λ tag n_fields →
-      cg_apply_params (PApp (PNat 0) (PNat tag)) 1 n_fields
+let cg_build_constructor_body : Nat → Nat → Nat → PlanVal
+  = λ dia tag n_fields →
+      cg_apply_params dia (PApp (PNat 0) (PNat tag)) 1 n_fields
 
 -- -------------------------------------------------------------------
 -- Layer 3a: Expr tag extractors and single-arm helpers
@@ -4973,7 +5100,7 @@ let cg_apply_free_locals : PlanVal → List Nat → CEnv → PlanVal
               | None → cg_apply_free_locals v rest env
               | Some idx →
                   let applied = match (nat_eq (cenv_arity env) 0) {
-                                   | 0 → cg_bapp v (PNat idx)
+                                   | 0 → cg_bapp (cenv_dialect env) v (PNat idx)
                                    | _ → PApp v (PNat idx)
                                  } in
                   cg_apply_free_locals applied rest env
@@ -5004,7 +5131,7 @@ let cg_make_pred_succ_law : Expr → Nat → CEnv
       let free_vars = cg_free_vars wild_body (Cons wild_var Nil) env in
       let uses_self = cg_body_uses_self wild_body env in
       let g = cenv_globals env in
-      let env0 = cenv_make g Nil 0 None in
+      let env0 = cenv_make env g Nil 0 None in
       let env1 = match (nat_eq uses_self 0) {
                    | 0 →
                        match (cenv_self env) {
@@ -5039,7 +5166,7 @@ let cg_make_pred_succ_law : Expr → Nat → CEnv
       let result0 = match (nat_eq uses_self 0) {
                       | 0 →
                           match (nat_eq (cenv_arity env) 0) {
-                            | 0 → cg_bapp lifted_law (PNat 0)
+                            | 0 → cg_bapp (cenv_dialect env) lifted_law (PNat 0)
                             | _ → PApp lifted_law (PNat 0)
                           }
                       | _ → lifted_law
@@ -5067,7 +5194,7 @@ let cg_make_wild_succ : Option (Pair (Option Nat) Expr) → CEnv
         | None →
             let fallback = cg_quote_nat 0 (cenv_arity env) in
             match (nat_eq (cenv_arity env) 0) {
-              | 0 → cg_bapp const2_pin fallback
+              | 0 → cg_bapp (cenv_dialect env) const2_pin fallback
               | _ → PApp const2_pin fallback
             }
         | Some p →
@@ -5185,7 +5312,7 @@ let cg_build_nat_dispatch : List (Pair Nat Expr) → Option (Pair (Option Nat) E
                               -- in-law: lambda-lift outer captures + self-ref
                               -- into the shifted-dispatch sub-law.
                               let g = cenv_globals env in
-                              let env0 = cenv_make g Nil 0 None in
+                              let env0 = cenv_make env g Nil 0 None in
                               let env1 = match (nat_eq uses_self 0) {
                                            | 0 →
                                                match (cenv_self env) {
@@ -5206,18 +5333,18 @@ let cg_build_nat_dispatch : List (Pair Nat Expr) → Option (Pair (Option Nat) E
                               let inner = cg_build_nat_dispatch shifted_arms wild (PNat pred_idx) pred_env ce ctab shifted_hint 0 in
                               let lifted_law = PPin (PLaw 0 (MkPair pred_idx inner)) in
                               let succ_partial = match (nat_eq uses_self 0) {
-                                                   | 0 → cg_bapp lifted_law (PNat 0)
+                                                   | 0 → cg_bapp (cenv_dialect env) lifted_law (PNat 0)
                                                    | _ → lifted_law
                                                  } in
                               let succ = cg_apply_free_locals succ_partial free_vars env in
-                              cg_build_op2 wild_val succ scr (cenv_arity env)
+                              cg_build_op2 (cenv_dialect env) wild_val succ scr (cenv_arity env)
                           | _ →
                               -- top-level: fresh pred env with arity 1, no captures.
                               let g = cenv_globals env in
-                              let pred_env = cenv_make g Nil 1 (cenv_self env) in
+                              let pred_env = cenv_make env g Nil 1 (cenv_self env) in
                               let inner = cg_build_nat_dispatch shifted_arms wild (PNat 1) pred_env ce ctab shifted_hint 0 in
                               let succ = PPin (PLaw 0 (MkPair 1 inner)) in
-                              cg_build_op2 wild_val succ scr (cenv_arity env)
+                              cg_build_op2 (cenv_dialect env) wild_val succ scr (cenv_arity env)
                         }
                     | _ →
                         -- tag == 0: existing path.
@@ -5262,7 +5389,7 @@ let cg_build_nat_dispatch : List (Pair Nat Expr) → Option (Pair (Option Nat) E
                                                   | _ → 1
                                                 }) 0 all_bodies in
                                           let g = cenv_globals env in
-                                          let env0 = cenv_make g Nil 0 None in
+                                          let env0 = cenv_make env g Nil 0 None in
                                           let env1 = match (nat_eq uses_self 0) {
                                                 | 0 →
                                                     match (cenv_self env) {
@@ -5285,14 +5412,14 @@ let cg_build_nat_dispatch : List (Pair Nat Expr) → Option (Pair (Option Nat) E
                                           let result0 = match (nat_eq uses_self 0) {
                                                 | 0 →
                                                     match (nat_eq (cenv_arity env) 0) {
-                                                      | 0 → cg_bapp succ_law (PNat 0)
+                                                      | 0 → cg_bapp (cenv_dialect env) succ_law (PNat 0)
                                                       | _ → PApp succ_law (PNat 0)
                                                     }
                                                 | _ → succ_law
                                               } in
                                           cg_apply_free_locals result0 free_vars env
                                     } in
-                        cg_build_op2 zero_val succ scr (cenv_arity env)
+                        cg_build_op2 (cenv_dialect env) zero_val succ scr (cenv_arity env)
                   }
             }
       }
@@ -5411,7 +5538,7 @@ let cg_build_precompiled_nat_dispatch : List (Pair Nat PlanVal) → Option (Pair
                               let shifted = Cons (MkPair (sub tag0 1) zero_val) Nil in
                               let inner = cg_build_precompiled_nat_dispatch shifted wild (PNat pred_idx) pred_env ce ctab hint in
                               let succ_law = PPin (PLaw 0 (MkPair pred_idx inner)) in
-                              let succ = cg_apply_params succ_law 1 n_cap in
+                              let succ = cg_apply_params (cenv_dialect env) succ_law 1 n_cap in
                               let z_val = match wild {
                                             | None → cg_quote_nat 0 n_cap
                                             | Some wpair →
@@ -5422,7 +5549,7 @@ let cg_build_precompiled_nat_dispatch : List (Pair Nat PlanVal) → Option (Pair
                                                       ce wb env ctab wh
                                                 }
                                           } in
-                              cg_build_op2 z_val succ scr n_cap
+                              cg_build_op2 (cenv_dialect env) z_val succ scr n_cap
                           | _ →
                               -- tag0 = 0: standard z dispatch.  When wild is
                               -- Some, inline `bapp(const2, wild_compiled_in_env)`
@@ -5444,12 +5571,12 @@ let cg_build_precompiled_nat_dispatch : List (Pair Nat PlanVal) → Option (Pair
                                                      let wv = ce wb env ctab wh in
                                                      let const2_pin = PPin const2_law in
                                                      match (nat_eq n_cap 0) {
-                                                       | 0 → cg_bapp const2_pin wv
+                                                       | 0 → cg_bapp (cenv_dialect env) const2_pin wv
                                                        | _ → PApp const2_pin wv
                                                      }
                                                }
                                          } in
-                              cg_build_op2 zero_val succ scr n_cap
+                              cg_build_op2 (cenv_dialect env) zero_val succ scr n_cap
                         }
                     | Cons _ _ →
                         -- When tag0 > 0, no arm matches Nat 0: shift ALL tags
@@ -5463,7 +5590,7 @@ let cg_build_precompiled_nat_dispatch : List (Pair Nat PlanVal) → Option (Pair
                         let normalized = cg_pcd_pairs_for_inner tag_val_pairs rest tag0 in
                         let inner = cg_build_precompiled_nat_dispatch normalized wild (PNat pred_idx) pred_env ce ctab hint in
                         let succ_law = PPin (PLaw 0 (MkPair pred_idx inner)) in
-                        let succ = cg_apply_params succ_law 1 n_cap in
+                        let succ = cg_apply_params (cenv_dialect env) succ_law 1 n_cap in
                         -- When tag0 > 0 AND wild is Some, the outer z is the
                         -- compiled wild_body in env (Python: `wild_val` from
                         -- `_get_wild_val(env)` in `_build_tag_chain`'s
@@ -5484,7 +5611,7 @@ let cg_build_precompiled_nat_dispatch : List (Pair Nat PlanVal) → Option (Pair
                                           }
                                       | _ → zero_val
                                     } in
-                        cg_build_op2 z_val succ scr n_cap
+                        cg_build_op2 (cenv_dialect env) z_val succ scr n_cap
                   }
             }
       }
@@ -5606,7 +5733,7 @@ let cg_build_m_body : List (Pair Nat Expr) → Option (Pair (Option Nat) Expr) �
             match wild {
               | None →
                   match (nat_eq (cenv_arity env) 0) {
-                    | 0 → cg_bapp const2_pin (PApp (PNat 0) (PNat 0))
+                    | 0 → cg_bapp (cenv_dialect env) const2_pin (PApp (PNat 0) (PNat 0))
                     -- arity=0: top-level direct PApp; must use quote form
                     -- A(N(0),N(0)) for the inner arg so emit_pval produces (0 0)
                     -- — mirrors Python L2525: A(const2_pin, body_nat(0,0)).
@@ -5620,7 +5747,7 @@ let cg_build_m_body : List (Pair Nat Expr) → Option (Pair (Option Nat) Expr) �
                         let wild_hint = cg_concat_under hint nn_wild in
                         let wv = ce wb env ctab wild_hint in
                         match (nat_eq (cenv_arity env) 0) {
-                          | 0 → cg_bapp const2_pin wv
+                          | 0 → cg_bapp (cenv_dialect env) const2_pin wv
                           | _ → PApp const2_pin wv
                         }
                   }
@@ -5645,7 +5772,7 @@ let cg_build_m_body : List (Pair Nat Expr) → Option (Pair (Option Nat) Expr) �
                     | _ → 1
                   }) 0 all_bodies in
             let g = cenv_globals env in
-            let env0 = cenv_make g Nil 0 None in
+            let env0 = cenv_make env g Nil 0 None in
             let env1 = match (nat_eq uses_self 0) {
                   | 0 →
                       match (cenv_self env) {
@@ -5674,7 +5801,7 @@ let cg_build_m_body : List (Pair Nat Expr) → Option (Pair (Option Nat) Expr) �
             let result0 = match (nat_eq uses_self 0) {
                   | 0 →
                       match (nat_eq (cenv_arity env) 0) {
-                        | 0 → cg_bapp m_succ_law (PNat 0)
+                        | 0 → cg_bapp (cenv_dialect env) m_succ_law (PNat 0)
                         | _ → PApp m_succ_law (PNat 0)
                       }
                   | _ → m_succ_law
@@ -5738,11 +5865,11 @@ let cg_build_unary_handler_body : List MatchArm → Option (Pair (Option Nat) Ex
                               let const2_pin = PPin const2_law in
                               let n_cap = cenv_arity henv in
                               let const_wild = match (nat_eq n_cap 0) {
-                                    | 0 → cg_bapp const2_pin wild_compiled
+                                    | 0 → cg_bapp (cenv_dialect henv) const2_pin wild_compiled
                                     | _ → PApp const2_pin wild_compiled
                                   } in
                               let const2_wild = match (nat_eq n_cap 0) {
-                                    | 0 → cg_bapp const2_pin const_wild
+                                    | 0 → cg_bapp (cenv_dialect henv) const2_pin const_wild
                                     | _ → PApp const2_pin const_wild
                                   } in
                               let con_tag = match (cg_contab_lookup_safe ctab (arm_get_con_name arm0)) {
@@ -5771,11 +5898,11 @@ let cg_build_unary_handler_body : List MatchArm → Option (Pair (Option Nat) Ex
                                                     (Cons shifted_pair Nil)
                                                     wild (PNat pred_idx) m_ext_env ce ctab m_hint in
                                     let m_succ_law = PPin (PLaw 0 (MkPair pred_idx m_inner)) in
-                                    let m_body_val = cg_apply_params m_succ_law 1 n_cap in
-                                    cg_build_reflect_dispatch const2_wild wild_compiled m_body_val (PNat fun_idx) n_cap
+                                    let m_body_val = cg_apply_params (cenv_dialect henv) m_succ_law 1 n_cap in
+                                    cg_elim (cenv_dialect henv) const2_wild wild_compiled m_body_val (PNat fun_idx) n_cap
                                 | _ →
                                     -- con_tag == 0: arm fires for Nat 0; m is const_wild.
-                                    cg_build_reflect_dispatch const2_wild arm_body_val const_wild (PNat fun_idx) n_cap
+                                    cg_elim (cenv_dialect henv) const2_wild arm_body_val const_wild (PNat fun_idx) n_cap
                               }
                         }
                   }
@@ -5875,7 +6002,7 @@ let cg_build_unary_m_body : List MatchArm → Option (Pair (Option Nat) Expr) �
             -- diverging from Python's byte output (compile-self gate's
             -- `has_guard_sentinel` was the canary).
             match (nat_eq (cenv_arity henv) 0) {
-              | 0 → cg_bapp const2_pin (PApp (PNat 0) (PNat 0))
+              | 0 → cg_bapp (cenv_dialect henv) const2_pin (PApp (PNat 0) (PNat 0))
               | _ → PApp const2_pin (PNat 0)
             }
         | Cons _ _ →
@@ -5900,7 +6027,7 @@ let cg_build_unary_m_body : List MatchArm → Option (Pair (Option Nat) Expr) �
                 MkPair (sub tag 1) (ce (arm_get_con_body arm) ae ctab arm_hint)) unary_gt0) in
             let m_dispatch = cg_build_precompiled_nat_dispatch m_pairs wild (PNat pred_idx) m_ext_env ce ctab m_tag_hint in
             let m_succ_law = PPin (PLaw 0 (MkPair pred_idx m_dispatch)) in
-            cg_apply_params m_succ_law 1 n_cap
+            cg_apply_params (cenv_dialect henv) m_succ_law 1 n_cap
       }
 
 -- cg_build_binary_handler_body: handler body for arity-2 field arms
@@ -5916,7 +6043,7 @@ let cg_build_binary_handler_body : List MatchArm → Option (Pair (Option Nat) E
                                    → List (Pair Nat (Pair Nat (Pair Nat Nat))) → Nat → PlanVal
   = λ field_arms wild henv fun_idx arg_idx uses_self free_locals outer_self ce ctab hint →
       let g = cenv_globals henv in
-      let inner_env0 = cenv_make g Nil 0 None in
+      let inner_env0 = cenv_make henv g Nil 0 None in
       let inner_env1 = match (nat_eq uses_self 0) {
                          | 0 →
                              match outer_self {
@@ -6034,7 +6161,7 @@ let cg_build_binary_handler_body : List MatchArm → Option (Pair (Option Nat) E
       let r1 = match (nat_eq uses_self 0) {
                  | 0 →
                      match (nat_eq (cenv_arity henv) 0) {
-                       | 0 → cg_bapp r0 (PNat 1)
+                       | 0 → cg_bapp (cenv_dialect henv) r0 (PNat 1)
                        | _ → PApp r0 (PNat 1)
                      }
                  | _ → r0
@@ -6042,7 +6169,7 @@ let cg_build_binary_handler_body : List MatchArm → Option (Pair (Option Nat) E
       let r2 = cg_apply_free_locals r1 free_locals henv in
       -- Apply outer_arg (field2) which is at arg_idx in henv
       let r3 = match (nat_eq (cenv_arity henv) 0) {
-                 | 0 → cg_bapp r2 (PNat arg_idx)
+                 | 0 → cg_bapp (cenv_dialect henv) r2 (PNat arg_idx)
                  | _ → PApp r2 (PNat arg_idx)
                } in
       -- Build outer Case_ on outer_fun (N(fun_idx)) with r3 as app handler.
@@ -6051,7 +6178,7 @@ let cg_build_binary_handler_body : List MatchArm → Option (Pair (Option Nat) E
       --   tag>0 → outer m fires with pred=tag-1 (handled by cg_build_unary_m_body)
       let z_body = cg_build_unary_z_body field_arms henv arg_idx ce ctab hint in
       let m_body = cg_build_unary_m_body field_arms wild henv arg_idx ce ctab hint in
-      cg_build_reflect_dispatch r3 z_body m_body (PNat fun_idx) (cenv_arity henv)
+      cg_elim (cenv_dialect henv) r3 z_body m_body (PNat fun_idx) (cenv_arity henv)
 
 -- cg_bodies_use_self: check if any body in list uses self-ref
 let cg_bodies_use_self : List Expr → CEnv → Nat
@@ -6106,7 +6233,7 @@ let cg_build_wild_app_handler
             let free_locals = cg_drop_shared free_locals0 in
             let uses_self = cg_body_uses_self wild_body env in
             let g = cenv_globals env in
-            let henv0 = cenv_make g Nil 0 None in
+            let henv0 = cenv_make env g Nil 0 None in
             let henv1 = match (nat_eq uses_self 0) {
                           | 0 →
                               match (cenv_self env) {
@@ -6130,7 +6257,7 @@ let cg_build_wild_app_handler
             let handler_law = PPin (PLaw handler_name (MkPair handler_arity wv)) in
             let r0 = handler_law in
             let r1 = match (nat_eq uses_self 0) {
-                       | 0 → cg_bapp r0 (PNat 0)
+                       | 0 → cg_bapp (cenv_dialect env) r0 (PNat 0)
                        | _ → r0
                      } in
             cg_apply_free_locals r1 free_locals env
@@ -6174,7 +6301,7 @@ let cg_build_app_handler : List MatchArm → Option (Pair (Option Nat) Expr) →
       let uses_self = cg_bodies_use_self all_bodies env in
       let max_arity = cg_max_con_arity field_arms in
       let g = cenv_globals env in
-      let henv0 = cenv_make g Nil 0 None in
+      let henv0 = cenv_make env g Nil 0 None in
       let henv1 = match (nat_eq uses_self 0) {
                     | 0 →
                         match (cenv_self env) {
@@ -6209,7 +6336,7 @@ let cg_build_app_handler : List MatchArm → Option (Pair (Option Nat) Expr) →
       let r1 = match (nat_eq uses_self 0) {
                  | 0 →
                      match (nat_eq (cenv_arity env) 0) {
-                       | 0 → cg_bapp r0 (PNat 0)
+                       | 0 → cg_bapp (cenv_dialect env) r0 (PNat 0)
                        | _ → PApp r0 (PNat 0)
                      }
                  | _ → r0
@@ -6447,7 +6574,7 @@ let cg_compile_con_match : PlanVal → List MatchArm → CEnv
                               let remaining = cg_build_nullary_remaining nullary_nat_arms in
                               let m_body = cg_build_m_body remaining wild env ce ctab hint in
                               let app_handler = cg_build_wild_app_handler wb env ce ctab hint in
-                              cg_build_reflect_dispatch app_handler z_body m_body scr (cenv_arity env)
+                              cg_elim (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
                         }
                   }
             }
@@ -6457,7 +6584,7 @@ let cg_compile_con_match : PlanVal → List MatchArm → CEnv
             let remaining = cg_build_nullary_remaining nullary_nat_arms in
             let m_body = cg_build_m_body remaining wild env ce ctab hint in
             let app_handler = cg_build_app_handler field_arms wild env ce ctab hint in
-            cg_build_reflect_dispatch app_handler z_body m_body scr (cenv_arity env)
+            cg_elim (cenv_dialect env) app_handler z_body m_body scr (cenv_arity env)
       }
 
 -- cg_compile_fallback_match: wildcard/variable match (bind scrutinee if PatVar)
@@ -6481,7 +6608,7 @@ let cg_compile_fallback_match : PlanVal → List MatchArm → CEnv
                               let new_idx = add (cenv_arity env) 1 in
                               let arm_env = cenv_bind_local (cenv_set_arity env new_idx) var_name new_idx in
                               let body_val = ce body arm_env ctab hint in
-                              PApp (PApp (PNat 1) scr) body_val
+                              cg_let (cenv_dialect env) scr body_val
                           | _ →
                               let arm_env = cenv_bind_global env var_name scr in
                               ce body arm_env ctab hint
@@ -6495,10 +6622,11 @@ let cg_compile_fallback_match : PlanVal → List MatchArm → CEnv
 -- Layer 8: Lambda lifting
 -- -------------------------------------------------------------------
 
--- cg_make_lifted_env: build env for lifted lambda (free_vars then params)
-let cg_make_lifted_env : List Nat → List Nat → List (Pair Nat PlanVal) → Option Nat → CEnv
-  = λ free_vars params globals self_ref →
-      let env0 = cenv_make globals Nil 0 self_ref in
+-- cg_make_lifted_env: build env for lifted lambda (free_vars then params),
+-- in the dialect of `env`.
+let cg_make_lifted_env : CEnv → List Nat → List Nat → List (Pair Nat PlanVal) → Option Nat → CEnv
+  = λ env free_vars params globals self_ref →
+      let env0 = cenv_make env globals Nil 0 self_ref in
       let env1 = cg_bind_params free_vars env0 in
       cg_bind_params params env1
 
@@ -6514,7 +6642,7 @@ let cg_compile_lam_as_law : List Nat → Expr → CEnv
       let self = cenv_self env in
       -- Body of this lambda is the new law's body root → mark top_of_law,
       -- then seal self as a local so recursion is captured generically.
-      let body_env = cg_seal_self (cenv_mark_top_of_law (cg_make_lifted_env Nil params g self)) in
+      let body_env = cg_seal_self (cenv_mark_top_of_law (cg_make_lifted_env env Nil params g self)) in
       let body_val = ce body_expr body_env ctab hint in
       PLaw hint (MkPair (length params) body_val)
 
@@ -6526,7 +6654,7 @@ let cg_compile_lam_lifted : List Nat → Expr → CEnv
   = λ params body_expr env ce ctab hint →
       let free_vars = cg_free_vars body_expr params env in
       let g = cenv_globals env in
-      let lifted_env = cenv_mark_top_of_law (cg_make_lifted_env free_vars params g None) in
+      let lifted_env = cenv_mark_top_of_law (cg_make_lifted_env env free_vars params g None) in
       let body_val = ce body_expr lifted_env ctab hint in
       let total_arity = add (length free_vars) (length params) in
       let lifted_law = PPin (PLaw hint (MkPair total_arity body_val)) in
@@ -6591,7 +6719,8 @@ let cg_resolve_global_val : Nat → PlanVal → CEnv → PlanVal
   = λ fq val env →
       match (nat_eq (cenv_arity env) 0) {
         | 0 →
-            -- Inside law body.  Three cases, matching Python's
+            -- Inside law body (a non-nat global goes through cg_const:
+            -- raw in Reaver, quoted in v1).  Three cases, matching Python's
             -- ``_compile_var`` body-context branch (codegen.py L1287-1298):
             --   * Nat            → quote.
             --   * Pin or App     → return as-is (no PPin wrap).
@@ -6611,16 +6740,16 @@ let cg_resolve_global_val : Nat → PlanVal → CEnv → PlanVal
                         match (planval_is_app val) {
                           | 0 →
                               -- Law: wrap in PPin and tag.
-                              cg_tag_global fq (PPin val)
+                              cg_const (cenv_dialect env) (cg_tag_global fq (PPin val))
                           | _ →
                               -- App: tag without PPin wrap so emit
                               -- produces the bare binding symbol.
-                              PNamed fq val
+                              cg_const (cenv_dialect env) (PNamed fq val)
                         }
                     | _ →
                         -- Pin: tag at the outer level (avoids
                         -- double-pin).
-                        PNamed fq val
+                        cg_const (cenv_dialect env) (PNamed fq val)
                   }
               | _ → cg_quote_nat (planval_get_nat val) (cenv_arity env)
             }
@@ -6682,7 +6811,7 @@ let cg_mutual_ref_bapp : Nat → CEnv → PlanVal
                     | None   → 1
                   } in
       let j_val = cg_quote_nat idx (cenv_arity env) in
-      cg_bapp (cg_bapp (PNat s_idx) j_val) (PNat s_idx)
+      cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PNat s_idx) j_val) (PNat s_idx)
 
 -- Lookup order: locals (de Bruijn slot), globals (by FQ), globals (by short
 -- tail).  The short-tail fallback resolves bare EVars that sr_dispatch
@@ -6940,6 +7069,15 @@ let cg_find_first_fq_for_val : PlanVal → List (Pair Nat PlanVal) → Nat
 -- ``Compiler_nat_eq_impl`` rather than ``Compiler_inst_MyEq_Nat``
 -- when the single-method shortcut is bound to the same object as
 -- the impl function.
+-- cg_dict_ref: an instance dictionary as a call argument: in a law body
+-- it is a constant (cg_const), as Python's _compile_global_ref makes it.
+let cg_dict_ref : CEnv → PlanVal → PlanVal
+  = λ env v →
+      match (nat_eq (cenv_arity env) 0) {
+        | 0 → cg_const (cenv_dialect env) v
+        | _ → v
+      }
+
 let cg_resolve_instance_dict
       : Nat → Nat → Nat → CEnv → Option PlanVal
   = λ mod_name class_name type_key env →
@@ -6960,13 +7098,13 @@ let cg_resolve_instance_dict
                   let canon_fq = cg_find_first_fq_for_val val
                                    (cenv_globals env) in
                   match (Reaver.BPLAN.eq canon_fq 0) {
-                    | 0 → Some (cg_tag_global canon_fq val)
+                    | 0 → Some (cg_dict_ref env (cg_tag_global canon_fq val))
                     | _ →
                         -- Defensive: structural-eq scan returned 0
                         -- (no match) even though the direct lookup
                         -- hit.  Fall back to the lookup's own fq.
                         match pair {
-                          | MkPair fq v → Some (cg_tag_global fq v)
+                          | MkPair fq v → Some (cg_dict_ref env (cg_tag_global fq v))
                         }
                   }
             }
@@ -6976,11 +7114,11 @@ let cg_resolve_instance_dict
 -- value via cg_apply (which selects A-app vs bapp based on arity).
 -- ``fv`` not ``fn`` because ``fn`` is the ASCII alias for ``λ``
 -- (lexer keyword).
-let cg_apply_args : PlanVal → List PlanVal → Nat → PlanVal
-  = λ fv args arity →
+let cg_apply_args : Nat → PlanVal → List PlanVal → Nat → PlanVal
+  = λ dia fv args arity →
       match args {
         | Nil → fv
-        | Cons a rest → cg_apply_args (cg_apply fv a arity) rest arity
+        | Cons a rest → cg_apply_args dia (cg_apply dia fv a arity) rest arity
       }
 
 -- cg_compile_constrained_app: dispatched from cg_compile_app when the
@@ -7051,7 +7189,7 @@ let cg_compile_constrained_app
       -- shows where the resolution failed rather than aborting.
       let dict_vals = cg_resolve_dicts cons type_key mod_name env in
       let user_vals = cg_compile_args args env ctab ce in
-      cg_apply_args (cg_apply_args fn_val dict_vals (cenv_arity env))
+      cg_apply_args (cenv_dialect env) (cg_apply_args (cenv_dialect env) fn_val dict_vals (cenv_arity env))
                     user_vals (cenv_arity env)
 
 -- shift_right_inv_combined: drop the top ``strip`` bytes of ``fq``
@@ -7099,7 +7237,7 @@ let cg_compile_app : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat)))
                     | None →
                         let fv = ce f env ctab 0 in
                         let av = ce a env ctab 0 in
-                        cg_apply fv av (cenv_arity env)
+                        cg_apply (cenv_dialect env) fv av (cenv_arity env)
                     | Some fq_val_pair →
                         match fq_val_pair {
                           | MkPair _ val →
@@ -7107,7 +7245,7 @@ let cg_compile_app : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat)))
                                 | 0 →
                                     let fv = ce f env ctab 0 in
                                     let av = ce a env ctab 0 in
-                                    cg_apply fv av (cenv_arity env)
+                                    cg_apply (cenv_dialect env) fv av (cenv_arity env)
                                 | _ →
                                     -- The module name is encoded in
                                     -- the looked-up fq prefix.  For
@@ -7125,7 +7263,7 @@ let cg_compile_app : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat)))
               | _ →
                   let fv = ce f env ctab 0 in
                   let av = ce a env ctab 0 in
-                  cg_apply fv av (cenv_arity env)
+                  cg_apply (cenv_dialect env) fv av (cenv_arity env)
             }
         | _ → PNat 0
       }
@@ -7163,7 +7301,7 @@ let cg_compile_elet : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))
                               let free_vars = cg_free_vars body (Cons name Nil) env in
                               let uses_self = cg_body_uses_self body env in
                               let g = cenv_globals env in
-                              let sub_env0 = cenv_mark_top_of_law (cenv_make g Nil 0 None) in
+                              let sub_env0 = cenv_mark_top_of_law (cenv_make env g Nil 0 None) in
                               let sub_env1 = match (nat_eq uses_self 0) {
                                     | 0 →
                                         match (cenv_self env) {
@@ -7185,18 +7323,18 @@ let cg_compile_elet : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))
                               let sub_law = PPin (PLaw name (MkPair sub_arity body_val)) in
                               let r0 = sub_law in
                               let r1 = match (nat_eq uses_self 0) {
-                                    | 0 → cg_bapp r0 (PNat 0)
+                                    | 0 → cg_bapp (cenv_dialect env) r0 (PNat 0)
                                     | _ → r0
                                   } in
                               let r2 = cg_apply_free_locals r1 free_vars env in
-                              cg_bapp r2 rhs_val
+                              cg_bapp (cenv_dialect env) r2 rhs_val
                           | _ →
                               -- Top-of-law: native PLAN let form, preserve flag.
                               let new_idx = add (cenv_arity env) 1 in
                               let body_env0 = cenv_bind_local (cenv_set_arity env new_idx) name new_idx in
                               let body_env = cenv_mark_top_of_law body_env0 in
                               let body_val = ce body body_env ctab hint in
-                              PApp (PApp (PNat 1) rhs_val) body_val
+                              cg_let (cenv_dialect env) rhs_val body_val
                         }
                     | _ →
                         -- Top level: add to globals
@@ -7244,9 +7382,9 @@ let cg_compile_if : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))) 
                   let then_thunk = cg_make_pred_succ_law then_ nn_if_thunk env ce ctab then_hint in
                   let else_thunk = cg_make_pred_succ_law else_ nn_if_thunk env ce ctab else_hint in
                   let const2_pin = PPin const2_law in
-                  let const_then = cg_apply const2_pin then_thunk (cenv_arity env) in
-                  let dispatch = cg_build_op2 else_thunk const_then cond_v (cenv_arity env) in
-                  cg_apply dispatch (PNat 0) (cenv_arity env)
+                  let const_then = cg_apply (cenv_dialect env) const2_pin then_thunk (cenv_arity env) in
+                  let dispatch = cg_build_op2 (cenv_dialect env) else_thunk const_then cond_v (cenv_arity env) in
+                  cg_apply (cenv_dialect env) dispatch (PNat 0) (cenv_arity env)
             }
         | _ → PNat 0
       }
@@ -7264,7 +7402,7 @@ let cg_compile_fix : Expr → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat)))
                   -- Start fresh: globals preserved, locals cleared, arity=0
                   -- self_name goes into cenv_self so references to it become N(0)
                   let g = cenv_globals env in
-                  let env0 = cenv_make g Nil 0 (Some self_name) in
+                  let env0 = cenv_make env g Nil 0 (Some self_name) in
                   -- Bind each user param at N(1), N(2), ... via cenv_new_param.
                   -- Note: Python's _compile_fix doesn't mark top_of_law on
                   -- the body env, so nested lets in fix bodies always
@@ -7341,9 +7479,11 @@ let cps_id_law : PlanVal = PLaw 0 (MkPair 1 (PNat 1))
 -- _id_open: L(2, 0, N(2)) — open-continuation identity: (dispatch, value) → value
 let cps_id_open : PlanVal = PLaw 0 (MkPair 2 (PNat 2))
 
--- _null_dispatch: L(3, name, P(0)) — drops all args, returns P(0)
+-- _null_dispatch: L(3, name, (0 0)) — drops all args, returns the nat 0.
+-- The quote, as Python's _NULL_DISPATCH: a body of <0> would return the
+-- Pin opcode pin, which Reaver cannot dispatch (codegen.py body_nat).
 let nn_null_dispatch : Nat = 0x68637461707369645f6c6c756e5f  -- "_null_dispatch"
-let cps_null_dispatch : PlanVal = PLaw nn_null_dispatch (MkPair 3 (PPin (PNat 0)))
+let cps_null_dispatch : PlanVal = PLaw nn_null_dispatch (MkPair 3 (PApp (PNat 0) (PNat 0)))
 
 -- Law bodies below use ``cg_bapp`` (= App(App(N 0, f), x)) for every
 -- application node so the emit-side body printer reads them as plain
@@ -7355,33 +7495,33 @@ let cps_null_dispatch : PlanVal = PLaw nn_null_dispatch (MkPair 3 (PPin (PNat 0)
 
 -- _compose: L(3, name, N(1)(N(2)(N(3)))) — compose(f, g, x) = f(g(x))
 let nn_compose : Nat = 0x65736f706d6f635f  -- "_compose"
-let cps_compose : PlanVal
-  = PLaw nn_compose (MkPair 3 (cg_bapp (PNat 1) (cg_bapp (PNat 2) (PNat 3))))
+let cps_compose : Nat → PlanVal
+  = λ dia → PLaw nn_compose (MkPair 3 (cg_bapp dia (PNat 1) (cg_bapp dia (PNat 2) (PNat 3))))
 
 -- _compose_open: L(4, name, N(1)(N(3))(N(2)(N(4))))
 -- compose_open(f_open, g, dispatch', x) = f_open(dispatch', g(x))
 let nn_compose_open : Nat = 0x6e65706f5f65736f706d6f635f  -- "_compose_open"
-let cps_compose_open : PlanVal
-  = PLaw nn_compose_open (MkPair 4
-      (cg_bapp (cg_bapp (PNat 1) (PNat 3)) (cg_bapp (PNat 2) (PNat 4))))
+let cps_compose_open : Nat → PlanVal
+  = λ dia → PLaw nn_compose_open (MkPair 4
+      (cg_bapp dia (cg_bapp dia (PNat 1) (PNat 3)) (cg_bapp dia (PNat 2) (PNat 4))))
 
 -- _forward_k: L(4, name, N(1)(N(2)(N(3)))(N(4)))
 -- forward_k(k_open, dispatch_fn_base, dispatch', v) = k_open(dispatch_fn_base(dispatch'), v)
 -- Used when forwarding unhandled ops to preserve nested handler layers.
 let nn_forward_k : Nat = 0x6b5f64726177726f665f  -- "_forward_k"
-let cps_forward_k : PlanVal
-  = PLaw nn_forward_k (MkPair 4
-      (cg_bapp (cg_bapp (PNat 1) (cg_bapp (PNat 2) (PNat 3))) (PNat 4)))
+let cps_forward_k : Nat → PlanVal
+  = λ dia → PLaw nn_forward_k (MkPair 4
+      (cg_bapp dia (cg_bapp dia (PNat 1) (cg_bapp dia (PNat 2) (PNat 3))) (PNat 4)))
 
 -- pure_law: L(3, "pure", N(3)(N(2))(N(1))) — pure v dispatch k_open = k_open(dispatch, v)
-let cps_pure_law : PlanVal
-  = PLaw kw_pure (MkPair 3 (cg_bapp (cg_bapp (PNat 3) (PNat 2)) (PNat 1)))
+let cps_pure_law : Nat → PlanVal
+  = λ dia → PLaw kw_pure (MkPair 3 (cg_bapp dia (cg_bapp dia (PNat 3) (PNat 2)) (PNat 1)))
 
 -- run_law: L(1, "run", N(1)(P(null_dispatch))(P(id_open)))
 -- run comp = comp(null_dispatch, id_open)
-let cps_run_law : PlanVal
-  = PLaw kw_run (MkPair 1
-      (cg_bapp (cg_bapp (PNat 1) (PPin cps_null_dispatch)) (PPin cps_id_open)))
+let cps_run_law : Nat → PlanVal
+  = λ dia → PLaw kw_run (MkPair 1
+      (cg_bapp dia (cg_bapp dia (PNat 1) (PPin cps_null_dispatch)) (PPin cps_id_open)))
 
 -- Virtual de Bruijn index for resume during arm body compilation.
 -- Substituted with the real resume expression before embedding in the law body.
@@ -7411,6 +7551,70 @@ let nn_body_suffix     : Nat = 2036625250             -- "body"
 let nn_rhs_suffix      : Nat = 7563378                -- "rhs"
 let nn_comp_suffix     : Nat = 1886220131             -- "comp"
 
+-- subst_reaver: subst_virtual_resume for Reaver's PLAN.  Written with
+-- planval_is_* tests: as `match expr { | PNat n → .. | PApp f g → .. |
+-- _ → expr }` the bootstrap compiled `PPin x` (a unary constructor no arm
+-- names) to 0, not to expr, so a handler arm body holding a pinned law
+-- came out with a bare 0 in its place.
+let subst_reaver : PlanVal → Nat → PlanVal → PlanVal
+  = λ expr vid replacement →
+      match (planval_is_app expr) {
+        | 0 →
+            match (planval_is_nat expr) {
+              | 0 → expr
+              | _ →
+                  match (nat_eq (planval_get_nat expr) vid) {
+                    | 0 → expr              -- not equal: keep
+                    | _ → replacement       -- equal: substitute
+                  }
+            }
+        | _ →
+            PApp (subst_reaver (pv_fun expr) vid replacement)
+                 (subst_reaver (pv_arg expr) vid replacement)
+      }
+
+-- subst_v1: `mode` says what `e` is: 0 a body expression; 1 a call
+-- (0 f x ..), at least two items; 2 the bindings (1 d ..) of a let table,
+-- at least one, without its body.
+let subst_v1 : Nat → PlanVal → Nat → PlanVal → PlanVal
+  = λ mode e vid repl →
+      match mode {
+        | 0 →
+            match (planval_is_nat e) {
+              | 0 →
+                  match (pv_is_form 0 e) {
+                    | 0 →
+                        match (pv_is_form 1 e) {
+                          | 0 →
+                              match (pv_is_memo e) {
+                                | 0 → e
+                                | _ → PApp (PNat 1) (subst_v1 0 (pv_arg e) vid repl)
+                              }
+                          | _ → PApp (subst_v1 2 (pv_fun e) vid repl) (subst_v1 0 (pv_arg e) vid repl)
+                        }
+                    | _ → subst_v1 1 e vid repl
+                  }
+              | _ →
+                  match (nat_eq (planval_get_nat e) vid) {
+                    | 0 → e
+                    | _ → repl
+                  }
+            }
+        | 1 →
+            let g = pv_fun e in
+            let x = subst_v1 0 (pv_arg e) vid repl in
+            match (pv_is_form 0 g) {
+              | 0 → cg_bapp 1 (subst_v1 0 (pv_arg g) vid repl) x
+              | _ → cg_bapp 1 (subst_v1 1 g vid repl) x
+            }
+        | _ →
+            let dv = pv_share (subst_v1 0 (pv_arg e) vid repl) in
+            match (planval_is_app (pv_fun e)) {
+              | 0 → PApp (PNat 1) dv
+              | _ → PApp (subst_v1 2 (pv_fun e) vid repl) dv
+            }
+      }
+
 -- subst_virtual_resume: walk PlanVal, replacing PNat(virtual_idx) with replacement.
 -- Only PNat and PApp nodes are affected; PLaw/PPin are opaque (no recursion needed
 -- because arm bodies are flat expressions, not nested laws).
@@ -7421,26 +7625,24 @@ let nn_comp_suffix     : Nat = 1886220131             -- "comp"
 -- replacing every OTHER slot reference (de Bruijn indices for op_arg,
 -- captures, etc.) with the resume expression — producing garbage law
 -- bodies in any handler with op arms.
-let subst_virtual_resume : PlanVal → Nat → PlanVal → PlanVal
-  = λ expr vid replacement →
-      match expr {
-        | PNat n →
-            match (nat_eq n vid) {
-              | 0 → PNat n              -- not equal: keep
-              | _ → replacement         -- equal: substitute
-            }
-        | PApp f g →
-            PApp (subst_virtual_resume f vid replacement)
-                 (subst_virtual_resume g vid replacement)
-        | _ → expr
+--
+-- In v1 (subst_v1) the result is respelled, as target_v1.V1Target.subst:
+-- a call whose head becomes a call is flattened, and an argument or let
+-- binding that becomes a call is shared.  A v1 literal is always quoted,
+-- so a bare nat is always a variable; quotes are constants, left alone.
+let subst_virtual_resume : Nat → PlanVal → Nat → PlanVal → PlanVal
+  = λ dia expr vid replacement →
+      match dia {
+        | 0 → subst_reaver expr vid replacement
+        | _ → subst_v1 0 expr vid replacement
       }
 
 -- cg_apply_range: partially apply val to N(start)..N(end_inclusive) via cg_bapp
-let cg_apply_range : PlanVal → Nat → Nat → PlanVal
-  = λ v start end_idx →
+let cg_apply_range : Nat → PlanVal → Nat → Nat → PlanVal
+  = λ dia v start end_idx →
       match (lte start end_idx) {
         | 0 → v
-        | _ → cg_apply_range (cg_bapp v (PNat start)) (add start 1) end_idx
+        | _ → cg_apply_range dia (cg_bapp dia v (PNat start)) (add start 1) end_idx
       }
 
 -- =====================================================================
@@ -7498,7 +7700,7 @@ let cg_emit_handler_arm_bodies
                                                          | 0 → resume_shallow  -- once=1
                                                          | _ → resume_deep      -- once=0 (deep, default)
                                                        } in
-                                          let arm_body = subst_virtual_resume raw_body virtual_resume_idx resume in
+                                          let arm_body = subst_virtual_resume (cenv_dialect dispatch_env) raw_body virtual_resume_idx resume in
                                           Cons (MkPair op_name arm_body)
                                                (self rest dispatch_env op_arg_idx resume_deep resume_shallow ce ctab hint)
                                     }
@@ -7577,8 +7779,8 @@ let cg_shift_tag_pairs : Nat → List (Pair Nat PlanVal) → List (Pair Nat Plan
 -- slots 1..env_arity via cg_apply_range partial-app, so arm bodies' de
 -- Bruijn references to the outer dispatch env stay correct through
 -- every level of nesting.
-let cg_build_op_dispatch_chain : List (Pair Nat PlanVal) → PlanVal → PlanVal → Nat → PlanVal
-  = fix λ self pairs wild_val scrutinee env_arity →
+let cg_build_op_dispatch_chain : Nat → List (Pair Nat PlanVal) → PlanVal → PlanVal → Nat → PlanVal
+  = fix λ self dia pairs wild_val scrutinee env_arity →
       match (nat_eq (length pairs) 0) {
         | 0 →
             match pairs {
@@ -7592,10 +7794,10 @@ let cg_build_op_dispatch_chain : List (Pair Nat PlanVal) → PlanVal → PlanVal
                               let ext_arity = add env_arity 1 in
                               let pred_ref  = PNat ext_arity in
                               let shifted   = cg_shift_tag_pairs 1 pairs in
-                              let inner     = self shifted wild_val pred_ref ext_arity in
+                              let inner     = self dia shifted wild_val pred_ref ext_arity in
                               let succ_law  = PPin (PLaw 0 (MkPair ext_arity inner)) in
-                              let succ      = cg_apply_range succ_law 1 env_arity in
-                              cg_build_op2 wild_val succ scrutinee env_arity
+                              let succ      = cg_apply_range dia succ_law 1 env_arity in
+                              cg_build_op2 dia wild_val succ scrutinee env_arity
                           | _ →
                               -- first_tag == 0: zero arm is first_body.
                               match (nat_eq (length rest) 0) {
@@ -7605,15 +7807,15 @@ let cg_build_op_dispatch_chain : List (Pair Nat PlanVal) → PlanVal → PlanVal
                                     let ext_arity = add env_arity 1 in
                                     let pred_ref  = PNat ext_arity in
                                     let shifted   = cg_shift_tag_pairs 1 rest in
-                                    let inner     = self shifted wild_val pred_ref ext_arity in
+                                    let inner     = self dia shifted wild_val pred_ref ext_arity in
                                     let succ_law  = PPin (PLaw 0 (MkPair ext_arity inner)) in
-                                    let succ      = cg_apply_range succ_law 1 env_arity in
-                                    cg_build_op2 first_body succ scrutinee env_arity
+                                    let succ      = cg_apply_range dia succ_law 1 env_arity in
+                                    cg_build_op2 dia first_body succ scrutinee env_arity
                                 | _ →
                                     -- single arm: succ is const2-wrap of wild.
                                     let const_pin  = PPin const2_law in
-                                    let const_wild = cg_bapp const_pin wild_val in
-                                    cg_build_op2 first_body const_wild scrutinee env_arity
+                                    let const_wild = cg_bapp dia const_pin wild_val in
+                                    cg_build_op2 dia first_body const_wild scrutinee env_arity
                               }
                         }
                   }
@@ -7647,7 +7849,7 @@ let cg_dispatch_tag_ladder
                                   resume_deep resume_shallow ce ctab hint in
             let tag_body_pairs = cg_pair_arms_with_tags op_body_pairs dispatch_env in
             let sorted = cg_sort_arm_pairs tag_body_pairs in
-            cg_build_op_dispatch_chain sorted forward_body
+            cg_build_op_dispatch_chain (cenv_dialect dispatch_env) sorted forward_body
                                        (PNat op_tag_idx)
                                        (cenv_arity dispatch_env)
         | _ → forward_body
@@ -7695,24 +7897,24 @@ let cg_build_dispatch_law
             let k_idx      = add n_cap 4 in
             -- Build dispatch env: [caps] + [dp] + [tag] + [arg] + [k_open]
             let g = cenv_globals env in
-            let dispatch_env0 = cenv_make g Nil 0 None in
+            let dispatch_env0 = cenv_make env g Nil 0 None in
             let dispatch_env1 = cg_bind_params free_vars dispatch_env0 in
             let dispatch_env = cenv_set_arity dispatch_env1 total_arity in
             -- dispatch_fn_base: self-ref applied to captures (NOT dp).
             -- N(0) inside the law body = the law's own pin (self-reference).
-            let dispatch_fn_base = cg_apply_range (PNat 0) 1 n_cap in
+            let dispatch_fn_base = cg_apply_range (cenv_dialect env) (PNat 0) 1 n_cap in
             -- dispatch_current = dispatch_fn_base(dp) — full dispatch for deep arms
-            let dispatch_current = cg_bapp dispatch_fn_base (PNat dp_idx) in
+            let dispatch_current = cg_bapp (cenv_dialect env) dispatch_fn_base (PNat dp_idx) in
             -- Resume expressions: deep (default) reinstalls THIS dispatch;
             -- shallow (``once``) skips up to dispatch_parent so the handler
             -- is discharged.  cg_emit_handler_arm_bodies picks per-arm via the
             -- arm's once_flag.  Mirrors Python's _compile_dispatch_fn
             -- L3584-3589 branch on ``arm.once``.
-            let resume_deep    = cg_bapp (PNat k_idx) dispatch_current in
-            let resume_shallow = cg_bapp (PNat k_idx) (PNat dp_idx) in
+            let resume_deep    = cg_bapp (cenv_dialect env) (PNat k_idx) dispatch_current in
+            let resume_shallow = cg_bapp (cenv_dialect env) (PNat k_idx) (PNat dp_idx) in
             -- Forward body: wrap k_open with forward_k to preserve nested handler layers
-            let k_open_forwarded = cg_bapp (cg_bapp (PPin cps_forward_k) (PNat k_idx)) dispatch_fn_base in
-            let forward_body = cg_bapp (cg_bapp (cg_bapp (PNat dp_idx) (PNat op_tag_idx)) (PNat op_arg_idx)) k_open_forwarded in
+            let k_open_forwarded = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PPin (cps_forward_k (cenv_dialect env))) (PNat k_idx)) dispatch_fn_base in
+            let forward_body = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PNat dp_idx) (PNat op_tag_idx)) (PNat op_arg_idx)) k_open_forwarded in
             -- Build tag dispatch with virtual resume substitution
             let dispatch_body = cg_dispatch_tag_ladder op_arms dispatch_env k_idx op_arg_idx op_tag_idx forward_body resume_deep resume_shallow ce ctab hint in
             let dispatch_law = PPin (PLaw disp_name (MkPair total_arity dispatch_body)) in
@@ -7721,9 +7923,9 @@ let cg_build_dispatch_law
             -- No op arms: pure forwarder with forward_k wrapping
             -- 4-arg law: [dp] [tag] [arg] [k_open]
             -- k_fwd = forward_k(k_open, N(0)) — N(0) is self-ref (no captures)
-            let k_fwd = cg_bapp (cg_bapp (PPin cps_forward_k) (PNat 4)) (PNat 0) in
+            let k_fwd = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PPin (cps_forward_k (cenv_dialect env))) (PNat 4)) (PNat 0) in
             PPin (PLaw disp_name (MkPair 4
-              (cg_bapp (cg_bapp (cg_bapp (PNat 1) (PNat 2)) (PNat 3)) k_fwd)))
+              (cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PNat 1) (PNat 2)) (PNat 3)) k_fwd)))
       }
 
 -- cg_compile_return_fn: build return handler law
@@ -7747,7 +7949,7 @@ let cg_compile_return_fn
             let total_arity = add n_cap 1 in
             let val_idx = add n_cap 1 in
             let g = cenv_globals env in
-            let ret_env0 = cenv_make g Nil 0 None in
+            let ret_env0 = cenv_make env g Nil 0 None in
             let ret_env1 = cg_bind_params free_vars ret_env0 in
             let ret_env2 = cenv_set_arity ret_env1 total_arity in
             let ret_env3 = cenv_bind_local ret_env2 ret_var val_idx in
@@ -7789,7 +7991,7 @@ let cg_compile_handle
                   let cps_name  = cg_concat_under hint nn_handle_suffix in
                   -- Build cps env
                   let g = cenv_globals env in
-                  let cps_env0 = cenv_make g Nil 0 None in
+                  let cps_env0 = cenv_make env g Nil 0 None in
                   let cps_env1 = cg_bind_params free_vars cps_env0 in
                   let cps_env = cenv_set_arity cps_env1 total_arity in
                   -- Compile comp in cps env
@@ -7799,12 +8001,12 @@ let cg_compile_handle
                   -- Build return function
                   let return_fn = cg_compile_return_fn ret_fn cps_env ctab hint ce in
                   -- dispatch(dp): apply dp as first arg to dispatch_fn
-                  let dispatch_applied = cg_bapp dispatch_fn (PNat dp_idx) in
+                  let dispatch_applied = cg_bapp (cenv_dialect env) dispatch_fn (PNat dp_idx) in
                   -- composed_k_open = compose_open(ko_open, ret_fn)
                   -- = (dispatch', x) → ko_open(dispatch', ret_fn(x))
-                  let composed_k = cg_bapp (cg_bapp (PPin cps_compose_open) (PNat ko_idx)) return_fn in
+                  let composed_k = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PPin (cps_compose_open (cenv_dialect env))) (PNat ko_idx)) return_fn in
                   -- CPS body: comp(dispatch(dp), composed_k_open)
-                  let cps_body = cg_bapp (cg_bapp comp_val dispatch_applied) composed_k in
+                  let cps_body = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) comp_val dispatch_applied) composed_k in
                   let cps_law = PLaw cps_name (MkPair total_arity cps_body) in
                   -- At top level (env.arity == 0): return bare ``cps_law``;
                   -- inside another law: PPin it and bapp-apply captures.
@@ -7862,27 +8064,27 @@ let cg_compile_do
                   let do_name    = cg_concat_under hint nn_do_suffix in
                   -- Build inner env
                   let g = cenv_globals env in
-                  let inner_env0 = cenv_make g Nil 0 None in
+                  let inner_env0 = cenv_make env g Nil 0 None in
                   let inner_env1 = cg_bind_params free_vars inner_env0 in
                   let inner_env2 = cenv_set_arity inner_env1 (add n_cap 3) in
                   let inner_env3 = cenv_bind_local inner_env2 bind_name inner_x_idx in
                   -- Compile body in inner env
                   let body_cps = ce body inner_env3 ctab body_hint in
                   -- Inner body: body_cps(dispatch, k_open_outer)
-                  let inner_body = cg_bapp (cg_bapp body_cps (PNat inner_dispatch_idx)) (PNat inner_k_open_idx) in
+                  let inner_body = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) body_cps (PNat inner_dispatch_idx)) (PNat inner_k_open_idx) in
                   let inner_law = PPin (PLaw cont_name (MkPair (add n_cap 3) inner_body)) in
                   -- Build outer env
-                  let outer_env0 = cenv_make g Nil 0 None in
+                  let outer_env0 = cenv_make env g Nil 0 None in
                   let outer_env1 = cg_bind_params free_vars outer_env0 in
                   let outer_env  = cenv_set_arity outer_env1 (add n_cap 2) in
                   -- Compile rhs in outer env
                   let rhs_val = ce rhs outer_env ctab rhs_hint in
                   -- Apply inner_law to captures + k_open_outer (NOT dispatch).
                   -- Result is a 2-arg open continuation: (dispatch, x) → body(dispatch, k_open_outer)
-                  let inner_applied = cg_apply_range inner_law 1 n_cap in
-                  let inner_cont_open = cg_bapp inner_applied (PNat outer_k_open_idx) in
+                  let inner_applied = cg_apply_range (cenv_dialect env) inner_law 1 n_cap in
+                  let inner_cont_open = cg_bapp (cenv_dialect env) inner_applied (PNat outer_k_open_idx) in
                   -- Outer body: rhs_comp(dispatch, inner_cont_open)
-                  let outer_body = cg_bapp (cg_bapp rhs_val (PNat outer_dispatch_idx)) inner_cont_open in
+                  let outer_body = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) rhs_val (PNat outer_dispatch_idx)) inner_cont_open in
                   let do_law = PLaw do_name (MkPair (add n_cap 2) outer_body) in
                   -- At top level (env.arity == 0): return bare ``do_law``;
                   -- captures from env.locals are necessarily empty so there is
@@ -8138,8 +8340,8 @@ let cg_register_builtins : CEnv → CEnv
               (cenv_bind_global env nn_False (PNat 0))
               nn_True (PNat 1))
             nn_Unit (PNat 0))
-          kw_pure cps_pure_law)
-        kw_run cps_run_law
+          kw_pure (cps_pure_law (cenv_dialect env)))
+        kw_run (cps_run_law (cenv_dialect env))
 
 -- cg_register_builtin_contab: add False, True, Unit to contab.
 -- All three are pure-nullary (no field-bearing sibling), so the third
@@ -8182,7 +8384,7 @@ let cg_register_type_one : ConDef → Nat → Nat → Nat → CEnv → List (Pai
             let val = match (nat_eq n_fields 0) {
                         | 0 →
                             -- Has fields: build constructor law
-                            PLaw con_name (MkPair n_fields (cg_build_constructor_body tag n_fields))
+                            PLaw con_name (MkPair n_fields (cg_build_constructor_body (cenv_dialect env) tag n_fields))
                         | _ →
                             -- Nullary: bare nat tag
                             PNat tag
@@ -8244,35 +8446,44 @@ let cg_pass1 : List Decl → Nat → CEnv → List (Pair Nat (Pair Nat (Pair Nat
 
 -- cg_bapp_slots_go: chain bapp(...bapp(acc, slot_cur), slot_cur+1, ..., slot_max)
 -- Used by cg_make_bplan_prim to build the inner App spine.
-let cg_bapp_slots_go : PlanVal → Nat → Nat → PlanVal
-  = λ acc cur max →
+let cg_bapp_slots_go : Nat → PlanVal → Nat → Nat → PlanVal
+  = λ dia acc cur max →
       match (lte cur max) {
         | 0 → acc
-        | _ → cg_bapp_slots_go (cg_bapp acc (PNat cur)) (Core.PLAN.inc cur) max
+        | _ → cg_bapp_slots_go dia (cg_bapp dia acc (PNat cur)) (Core.PLAN.inc cur) max
       }
 
--- cg_make_gateway_prim: build the Pin'd Law for a named primitive with
+-- cg_make_gateway_prim_reaver: build the Pin'd Law for a named primitive with
 -- a specific gateway opcode.  Mirrors `vendor/reaver/src/plan/boot.plan`'s
 -- `bplan` and `rplan` macro expansions:
 --     (#pin (#law "Name" (Name a1 ... aN) ((#pin gateway) ("Name" a1 ... aN))))
 -- gateway = 66 ('B') for BPLAN, 82 ('R') for RPLAN.  Mirrors Python's
 -- _make_bplan_prim which takes a `gateway_pin` kwarg.
-let cg_make_gateway_prim : Nat → Nat → Nat → PlanVal
+let cg_make_gateway_prim_reaver : Nat → Nat → Nat → PlanVal
   = λ gateway_op prim_name prim_arity →
       let gw_pin = PPin (PNat gateway_op) in
       let quoted_name = PApp (PNat 0) (PNat prim_name) in
-      let inner = cg_bapp_slots_go quoted_name 1 prim_arity in
-      let body = cg_bapp gw_pin inner in
+      let inner = cg_bapp_slots_go 0 quoted_name 1 prim_arity in
+      let body = cg_bapp 0 gw_pin inner in
       PPin (PLaw prim_name (MkPair prim_arity body))
+
+-- cg_make_gateway_prim: the named primitive `prim_name` of the given
+-- arity: in Reaver, the Pin'd gateway law above; in v1, the PPrim marker.
+let cg_make_gateway_prim : Nat → Nat → Nat → Nat → PlanVal
+  = λ dia gateway_op prim_name prim_arity →
+      match dia {
+        | 0 → cg_make_gateway_prim_reaver gateway_op prim_name prim_arity
+        | _ → PPrim gateway_op (MkPair prim_name prim_arity)   -- target_v1.prim
+      }
 
 -- cg_make_bplan_prim: gateway 66 ('B') wrapper.  Kept as a named alias so
 -- existing call sites stay readable.
-let cg_make_bplan_prim : Nat → Nat → PlanVal
-  = λ bplan_name prim_arity → cg_make_gateway_prim nn_bplan_B bplan_name prim_arity
+let cg_make_bplan_prim : Nat → Nat → Nat → PlanVal
+  = λ dia bplan_name prim_arity → cg_make_gateway_prim dia nn_bplan_B bplan_name prim_arity
 
 -- cg_make_rplan_prim: gateway 82 ('R') wrapper for Reaver.RPLAN.* items.
-let cg_make_rplan_prim : Nat → Nat → PlanVal
-  = λ rplan_name prim_arity → cg_make_gateway_prim 82 rplan_name prim_arity
+let cg_make_rplan_prim : Nat → Nat → Nat → PlanVal
+  = λ dia rplan_name prim_arity → cg_make_gateway_prim dia 82 rplan_name prim_arity
 
 -- cg_register_ext_item: register one external item.
 -- Lookup order, mirroring bootstrap/codegen.py::_register_ext:
@@ -8292,13 +8503,13 @@ let cg_register_ext_item : Nat → CEnv → List (Pair Nat PlanVal) → Pair CEn
       let val = match (assoc_lookup fq_name cg_core_plan_bplan_prims) {
                   | Some pair → match pair {
                       | MkPair bplan_name prim_arity →
-                          cg_make_bplan_prim bplan_name prim_arity
+                          cg_make_bplan_prim (cenv_dialect env) bplan_name prim_arity
                     }
                   | None →
                       match (assoc_lookup fq_name cg_reaver_rplan_prims) {
                         | Some pair → match pair {
                             | MkPair rplan_name prim_arity →
-                                cg_make_rplan_prim rplan_name prim_arity
+                                cg_make_rplan_prim (cenv_dialect env) rplan_name prim_arity
                           }
                         | None →
                             match (Reaver.BPLAN.eq fq_name nn_write_op_fq) {
@@ -8579,7 +8790,7 @@ let cg_register_eff_ops
             -- Tag literal in a 3-arg law: quote if tag <= 3
             let tag_val = cg_quote_nat tag 3 in
             -- body = dispatch(tag, op_arg, k) = A(A(A(N(2), tag_val), N(1)), N(3))
-            let body = cg_bapp (cg_bapp (cg_bapp (PNat 2) tag_val) (PNat 1)) (PNat 3) in
+            let body = cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (cg_bapp (cenv_dialect env) (PNat 2) tag_val) (PNat 1)) (PNat 3) in
             let val = PLaw op_name (MkPair 3 body) in
             -- env carries the POpTag-wrapped val so cg_build_dispatch_law can
             -- look up the per-arm op-tag at handler compile time; `compiled`
@@ -9048,16 +9259,16 @@ let cg_build_shared_row : PlanVal → List PlanVal → PlanVal
 
 -- cg_apply_user_params_go: bapp `acc` to N(i), N(i+1), ..., N(u).
 -- Loop runs while i <= u (inclusive); stops once i exceeds u.
-let cg_apply_user_params_go : PlanVal → Nat → Nat → PlanVal
-  = λ acc i u →
+let cg_apply_user_params_go : Nat → PlanVal → Nat → Nat → PlanVal
+  = λ dia acc i u →
       match (lte i u) {
         | 0 → acc
-        | _ → cg_apply_user_params_go (cg_bapp acc (PNat i))
+        | _ → cg_apply_user_params_go dia (cg_bapp dia acc (PNat i))
                                        (Core.PLAN.inc i) u
       }
 
-let cg_apply_user_params : PlanVal → Nat → PlanVal
-  = λ acc u → cg_apply_user_params_go acc 1 u
+let cg_apply_user_params : Nat → PlanVal → Nat → PlanVal
+  = λ dia acc u → cg_apply_user_params_go dia acc 1 u
 
 -- cg_build_mutual_wrapper: build the top-level wrapper binding for a
 -- single SCC member.  External callers see this as a normal pinned-ish
@@ -9069,14 +9280,14 @@ let cg_apply_user_params : PlanVal → Nat → PlanVal
 --
 --   For u = 0:
 --     App(App(shared_row, N(index)), shared_row)
-let cg_build_mutual_wrapper : PlanVal → Nat → Nat → Nat → PlanVal
-  = λ shared_row index name_nat u →
+let cg_build_mutual_wrapper : Nat → PlanVal → Nat → Nat → Nat → PlanVal
+  = λ dia shared_row index name_nat u →
       match (nat_eq u 0) {
         | 0 →
             let i_val   = cg_quote_nat index u in
-            let extract = cg_bapp shared_row i_val in
-            let call    = cg_bapp extract shared_row in
-            let full    = cg_apply_user_params call u in
+            let extract = cg_bapp dia shared_row i_val in
+            let call    = cg_bapp dia extract shared_row in
+            let full    = cg_apply_user_params dia call u in
             PLaw name_nat (MkPair u full)
         | _ →
             PApp (PApp shared_row (PNat index)) shared_row
@@ -9136,7 +9347,7 @@ let cg_compile_mutual_law
             let env1 = cg_register_mutual_refs scc_idx_pairs env0 in
             let g = cenv_globals env1 in
             let body_env = cenv_mark_top_of_law
-                             (cg_make_lifted_env Nil all_params g None) in
+                             (cg_make_lifted_env env1 Nil all_params g None) in
             let body_val = cg_compile_expr inner_body body_env ctab 0 in
             PLaw name_nat (MkPair (length all_params) body_val)
       }
@@ -9199,7 +9410,7 @@ let cg_emit_wrappers_go
               | MkPair fq body →
                   let name_nat = cg_short_after_dot fq in
                   let u = cg_arity_of_lambda body in
-                  let wrapper = cg_build_mutual_wrapper shared_row idx
+                  let wrapper = cg_build_mutual_wrapper (cenv_dialect env) shared_row idx
                                   name_nat u in
                   let new_env = cenv_bind_global env fq wrapper in
                   let new_compiled = Cons (MkPair fq wrapper) compiled in
@@ -9453,9 +9664,13 @@ let cg_pass3 : List Decl → Nat → CEnv → List (Pair Nat (Pair Nat (Pair Nat
 -- internal list ends up reversed; we reverse once at the boundary so
 -- the contract matches the Python bootstrap (`bootstrap/codegen.py::
 -- compile_program` returns a dict in insertion order).
-let compile_program : List Decl → Nat → List (Pair Nat PlanVal)
-  = λ decls mod_name →
-      let env0 = cg_register_builtins cenv_empty in
+-- compile_program_in: compile_program with law bodies spelled in dialect
+-- `d` (0 = Reaver's PLAN, 1 = PLAN v1; see CEnv).  emit_program takes
+-- dialect 0 output only; dialect 1 output is read by the tree gate
+-- (tests/compiler/test_selfhost_tree.py), which hands it to Python.
+let compile_program_in : Nat → List Decl → Nat → List (Pair Nat PlanVal)
+  = λ d decls mod_name →
+      let env0 = cg_register_builtins (cenv_empty_in d) in
       let ctab0 = cg_register_builtin_contab contab_empty in
       match (cg_pass1 decls mod_name env0 ctab0 Nil) {
         | MkPair env1 rest1 →
@@ -9473,6 +9688,9 @@ let compile_program : List Decl → Nat → List (Pair Nat PlanVal)
                   }
             }
       }
+
+let compile_program : List Decl → Nat → List (Pair Nat PlanVal)
+  = λ decls mod_name → compile_program_in 0 decls mod_name
 
 -- =====================================================================
 -- End of Codegen
@@ -10121,6 +10339,24 @@ let planval_app_fun : PlanVal → PlanVal
 let planval_app_arg : PlanVal → PlanVal
   = λ v → match v { | PApp _ x → x | _ → v }
 
+-- planval_spine_head: the head of an application spine (v itself if v is
+-- not a PApp).
+let planval_spine_head : PlanVal → PlanVal
+  = λ v → if planval_is_app v then planval_spine_head (planval_app_fun v) else v
+
+-- planval_is_body_head: 1 if v's spine is headed by PNat 0 or PNat 1, the
+-- opcodes of the body forms.  emit_bval_dispatch reaches its generic
+-- application case with such a spine only for a body form of another
+-- dialect (dialect 1: a flat call, a let table or a shared argument),
+-- which has no Plan Assembler form.  Mirrors bootstrap/emit_pla.py.
+let planval_is_body_head : PlanVal → Nat
+  = λ v →
+      if planval_is_nat (planval_spine_head v) then
+        if nat_eq (planval_get_nat (planval_spine_head v)) 0 then 1
+        else if nat_eq (planval_get_nat (planval_spine_head v)) 1 then 1
+        else 0
+      else 0
+
 -- ---------------------------------------------------------------------------
 -- emit_bval_dispatch: body-context emitter dispatch.
 --
@@ -10158,7 +10394,9 @@ let planval_app_arg : PlanVal → PlanVal
 -- slot ref and mis-rendering the constant.  Mirrors
 -- bootstrap/emit_pla.py::_emit_body lines 181-185.
 --
--- Opcode > 0 is a non-body App that arrived via codegen (e.g., partial
+-- Opcode 1 here is `(1 x)`, a dialect-1 shared argument: no Plan Assembler
+-- form, so emit the '!' sentinel (see emit_bval_dispatch's PMutual arm).
+-- Opcode > 1 is a non-body App that arrived via codegen (e.g., partial
 -- application of an opcode); emit literally as `(f x)`.
 let emit_bval_papp_nat
       : (PlanVal → Bytes)
@@ -10171,6 +10409,8 @@ let emit_bval_papp_nat
           nat_to_decimal (planval_get_nat x)
         else
           ep x
+      else if nat_eq opcode 1 then
+        bytes_singleton 0x21
       else
         emit_asm_app (ebv f depth) (ebv x depth)
 
@@ -10211,6 +10451,9 @@ let emit_bval_dispatch
                 emit_bval_papp_app ebv
                   (planval_get_nat (planval_app_fun f))
                   (planval_app_arg f) f x depth
+              else if planval_is_body_head f then
+                -- A dialect-1 flat call or let table: '!' (see PMutual).
+                bytes_singleton 0x21
               else
                 emit_asm_app (ebv f depth) (ebv x depth)
             else
@@ -10234,6 +10477,9 @@ let emit_bval_dispatch
             -- Sentinel: PMutual should be resolved during codegen, never
             -- reach emit.  Produce a '!' byte so any leak fails Reaver's
             -- Plan Asm parse and points at the responsible law.
+            bytes_singleton 0x21
+        | PPrim _ _ →
+            -- A v1 primitive (dialect 1) has no Plan Assembler form.
             bytes_singleton 0x21
       }
 
@@ -10304,6 +10550,9 @@ let emit_pval_dispatch : (PlanVal → Bytes) → PlanVal → Bytes
         | PNamed n _ → name_to_symbol n
         | PMutual _ →
             -- See emit_bval_dispatch: PMutual should never reach emit.
+            bytes_singleton 0x21
+        | PPrim _ _ →
+            -- See emit_bval_dispatch: dialect 1 output has no Plan Asm.
             bytes_singleton 0x21
       }
 

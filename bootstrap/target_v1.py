@@ -36,6 +36,12 @@ class _NoV1:
     def __repr__(self):
         return f"<no v1: {self.why}>"
 
+    def __eq__(self, other):
+        return isinstance(other, _NoV1) and other.why == self.why
+
+    def __hash__(self):
+        return hash(("_NoV1", self.why))
+
 
 def _spine(x):
     """``(head, items)`` of a harness App spine; ``(x, [])`` otherwise."""
