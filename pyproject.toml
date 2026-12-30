@@ -7,7 +7,7 @@ name = "gallowglass-kernel"
 version = "1.0.1"
 description = "Jupyter kernel for the Gallowglass programming language (PLAN target)."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     { name = "Sigilante", email = "davisneale@gmail.com" },
 ]
@@ -20,11 +20,13 @@ classifiers = [
     "Intended Audience :: Education",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Compilers",
     "Topic :: Software Development :: Interpreters",
 ]
 dependencies = [
-    "marduk>=0.1.0",
+    "marduk-plan>=0.3.0",
     "ipykernel>=6.0",
     "jupyter_client>=7.0",
     "blake3",
