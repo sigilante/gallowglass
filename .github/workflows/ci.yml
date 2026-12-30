@@ -5,6 +5,14 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # Manual runs (Actions → CI → Run workflow, or
+  # `gh workflow run ci.yml --ref <branch>`), so stacked branches whose PRs
+  # do not target master can still be checked.  A dispatched run uses the
+  # ci.yml of the branch it runs on, so it works only on branches whose
+  # ci.yml has this trigger (merge master into older branches first).  It
+  # tests the branch head, not a merge with master, and Phase H is not part
+  # of it: run `gh workflow run compile-self.yml --ref <branch>` as well.
+  workflow_dispatch:
 
 jobs:
   # ── Local harness tests (Python, any platform) ──────────────────────────
