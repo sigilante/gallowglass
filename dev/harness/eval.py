@@ -49,8 +49,11 @@ def _import_backend(name: str):
     if name == "legacy":
         from dev.harness import bplan as backend
         return backend
+    if name == "v1":
+        from dev.harness import v1 as backend
+        return backend
     raise ValueError(
-        f"GALLOWGLASS_BACKEND={name!r}; expected 'marduk' or 'legacy'"
+        f"GALLOWGLASS_BACKEND={name!r}; expected 'marduk', 'legacy' or 'v1'"
     )
 
 
@@ -77,6 +80,9 @@ if _BACKEND_NAME == "marduk":
 
     def apply(f, x):
         return _MApp(_convert(f), _convert(x))
+
+elif _BACKEND_NAME == "v1":
+    from dev.harness.v1 import apply  # noqa: F401  (a lazy legacy App)
 
 else:
     from dev.harness.bplan import _bapply as _legacy_bapply
