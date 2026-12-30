@@ -185,6 +185,7 @@ tests/
     test_emit.py               ← GLS Plan Assembler emitter (BPLAN)
     test_driver.py             ← GLS driver
     test_selfhost.py           ← self-hosting validation
+    test_selfhost_tree.py      ← self-host codegen trees vs Python's (Reaver and v1 dialects)
     test_m11.py                ← GLS DeclClass/DeclInst (20 tests)
     test_m12_effects.py        ← GLS effects + DeclUse + open-CPS (30 tests)
   demos/
