@@ -1174,7 +1174,7 @@ def test_113_constraint_after_forall_is_kept():
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     'codegen: a deep resume from an arm whose op tag is > 0 reinstalls the '
     'handler through N(0) inside a lifted tag-chain law, so the next '
-    'operation gets stuck (bootstrap/codegen.py _compile_dispatch_fn)'))
+    'operation gets stuck (bootstrap/codegen.py _compile_dispatch_fn; #126)'))
 def test_113_state_handler_runs():
     from bootstrap.codegen import compile_program
     from dev.harness.eval import bevaluate

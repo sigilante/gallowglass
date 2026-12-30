@@ -112,8 +112,8 @@ type never unifies with a plain type, a do-bind keeps the effects of both
 sides, `pure` and `run` are typed, and `handle` discharges an effect only
 when every operation of it is handled. The row and type variables of an
 unconstrained signature are rigid; under a typeclass constraint, type
-variables are still flexible. `build.py` compiles a module even when it
-fails to type-check. Handler arms are typed as plain
+variables are still flexible (#128). `build.py` compiles a module even
+when it fails to type-check (#127). Handler arms are typed as plain
 values, as the CPS encoding produces them (spec/05-type-system.md §5.5,
 issue #124). `Abort` and `External` are not yet enforced (AUDIT.md B5).
 

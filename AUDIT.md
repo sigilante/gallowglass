@@ -566,8 +566,8 @@ so future sessions can pick up where the current one stopped.)
       them all); the row and type variables of an unconstrained
       signature are rigid; a closed row widens at each use (spec/05
       §7.1). Still flexible: type variables under a typeclass
-      constraint. `bootstrap/build.py` still compiles a module that
-      fails to type-check. The gate test is no
+      constraint (#128). `bootstrap/build.py` still compiles a module
+      that fails to type-check (#127). The gate test is no
       longer an xfail; `test_113_*` cover the rest. Value-to-computation
       subsumption is gone from spec/05 §3.4 and §7.1. Still open: B5
       (`Abort`, `External`).*

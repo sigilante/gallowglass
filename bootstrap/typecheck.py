@@ -470,7 +470,7 @@ class TypeChecker:
         class method that shares its name with a top-level function (the
         `class Add a { add }` beside `let add : Nat → …` pattern) resolves
         to that function's type, so a rigid variable would reject the
-        prelude's own idiom.  Its row variables stay rigid.
+        prelude's own idiom (issue #128).  Its row variables stay rigid.
         """
         if rigid_types and not scheme.constraints:
             return scheme.body
