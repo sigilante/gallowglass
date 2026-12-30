@@ -174,6 +174,9 @@ def render_module_document(mb: ModuleBuild) -> str:
     lines = ['-- Snapshot: pin#00',
              f'-- Source: {focus_name}:{getattr(loc, "line", 1)}:{getattr(loc, "col", 1)}',
              '']
+    from bootstrap.glass_ir_elab import Elaborator
+    elab = Elaborator(mb.compiler, mb.module,
+                      {**mb.context['pre_compiled'], **mb.compiled})
     body = []
     for d in mb.resolved.decls:
         if isinstance(d, (A.DeclUse, A.DeclExport)):
@@ -183,7 +186,7 @@ def render_module_document(mb: ModuleBuild) -> str:
             sch = mb.type_env.get(f'{mb.module}.{d.name}')
             if sch is not None:
                 tt = render_scheme(sch)
-        body.append(pr.decl(d, type_text=tt))
+        body.append(pr.decl(elab.decl(d), type_text=tt))
     return '\n'.join(lines) + '\n\n'.join(body) + '\n'
 
 
@@ -197,7 +200,11 @@ class RoundTrip:
 
     @property
     def ok(self) -> bool:
-        return self.error is None and not self.plan_differences and self.ast_difference is None
+        """Byte-identical PLAN for every definition.  `ast_difference`
+        is a diagnostic: elaboration rewrites the AST (explicit
+        dictionaries, canonical instance names), so parsed and resolved
+        programs differ wherever codegen made a choice."""
+        return self.error is None and not self.plan_differences
 
 
 def roundtrip_module(mb: ModuleBuild,

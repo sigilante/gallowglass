@@ -22,7 +22,7 @@ from bootstrap.ast import (
     ExprVar, ExprApp, ExprLam, ExprLet, ExprMatch, ExprIf,
     ExprNat, ExprText, ExprBytes, ExprHexBytes, ExprUnit, ExprTuple,
     ExprPin, ExprOp, ExprUnary, ExprAnn, ExprFix,
-    ExprHandle, ExprDo, HandlerReturn, HandlerOp,
+    ExprHandle, ExprDo, HandlerReturn, HandlerOp, ExprDictArg,
     PatVar, PatWild, PatCon, PatNat, PatTuple,
     TyConstrained,
 )
@@ -846,12 +846,17 @@ class Compiler:
         dict_param_fqs: list[str] = []
         if decl.constraints:
             expanded = self._expand_superclass_constraints(decl.constraints)
+            elab_entry = []
             for class_short, _type_args in expanded:
                 cfq = self._resolve_class_fq(class_short)
                 constraint_methods = self._class_methods.get(cfq, [class_short])
                 cmod = cfq.rsplit('.', 1)[0]
+                elab_entry.append((cfq, _type_args,
+                                   [f'{cmod}.{m}' for m in constraint_methods]))
                 for m in constraint_methods:
                     dict_param_fqs.append(f'{cmod}.{m}')
+            if self.elab is not None:
+                self.elab.insts[id(decl)] = elab_entry
 
         # Determine the class module prefix for binding method FQ names.
         class_module = class_fq.rsplit('.', 1)[0]
@@ -896,9 +901,15 @@ class Compiler:
             for sib_name, sib_val in compiled_methods.items():
                 self.env.globals[f'{class_module}.{sib_name}'] = sib_val
             method_class_fq = f'{class_module}.{method_name}'
-            val = self._compile_inst_method_body(
-                defaults[method_name], method_name, dict_param_fqs,
-                self_ref_fq=method_class_fq)
+            # A class default is one AST compiled once per instance, so what
+            # its names compile to is not a property of the AST: not recorded.
+            saved_elab, self.elab = self.elab, None
+            try:
+                val = self._compile_inst_method_body(
+                    defaults[method_name], method_name, dict_param_fqs,
+                    self_ref_fq=method_class_fq)
+            finally:
+                self.elab = saved_elab
             method_fq = f'{self.module}.inst_{decl.class_name}_{type_key}_{method_name}'
             self.compiled[method_fq] = val
             self.env.globals[method_fq] = val
@@ -1089,12 +1100,17 @@ class Compiler:
         expanded = self._expand_superclass_constraints(constraints)
         # Collect dict param FQ names (one per method per constraint, in order)
         dict_param_fqs: list[str] = []
+        elab_entry = []
         for class_short, _type_args in expanded:
             class_fq = self._resolve_class_fq(class_short)
             methods = self._class_methods.get(class_fq, [class_short])
             class_module = class_fq.rsplit('.', 1)[0]
+            elab_entry.append((class_fq, _type_args,
+                               [f'{class_module}.{m}' for m in methods]))
             for m in methods:
                 dict_param_fqs.append(f'{class_module}.{m}')
+        if self.elab is not None:
+            self.elab.lets[fq] = elab_entry
 
         # Extract user params and body from the body expression
         if isinstance(decl.body, ExprLam):
@@ -1262,6 +1278,20 @@ class Compiler:
 
     def _compile_var(self, expr: ExprVar, env: Env) -> Any:
         """Compile a variable reference."""
+        val = self._compile_var_inner(expr, env)
+        if self.elab is not None:
+            fq = str(expr.name)
+            if (env.self_ref_name and env.arity > 0 and val == N(0)
+                    and (fq == env.self_ref_name or
+                         fq.split('.')[-1] == env.self_ref_name.split('.')[-1])):
+                self.elab.vars[id(expr)] = ('self', env.self_ref_name, None)
+            elif fq in env.locals:
+                self.elab.vars[id(expr)] = ('local', fq, None)
+            elif fq in env.globals:
+                self.elab.vars[id(expr)] = ('global', fq, env.globals[fq])
+        return val
+
+    def _compile_var_inner(self, expr: ExprVar, env: Env) -> Any:
         fq = str(expr.name)
 
         # Self-reference: inside a law body, the function's own FQ name → N(0)
@@ -1349,7 +1379,13 @@ class Compiler:
         root = expr.fun
         while isinstance(root, ExprApp):
             root = root.fun
-        if isinstance(root, ExprVar):
+        if self.explicit_dicts:
+            node = expr
+            while isinstance(node, ExprApp):
+                if isinstance(node.arg, ExprDictArg):
+                    return self._compile_explicit_dict_app(expr, env)
+                node = node.fun
+        elif isinstance(root, ExprVar):
             root_fq = str(root.name)
             if root_fq in self._constrained_lets:
                 return self._compile_constrained_app(expr, env, name_hint)
@@ -1390,8 +1426,11 @@ class Compiler:
         result = fn_val
 
         # Apply dict args (one per method per constraint)
+        elab_call = []
         for class_fq, method_fqs in constraint_info:
             class_short = class_fq.split('.')[-1]
+            chosen: list[str] = []
+            elab_call.append((class_fq, chosen))
             if type_key is None:
                 raise CodegenError(
                     f'codegen: cannot determine instance type for constraint {class_short!r} '
@@ -1404,8 +1443,10 @@ class Compiler:
                 inst_dict_key = f'{self.module}.inst_{class_short}_{type_key}'
                 if inst_method_key in self.env.globals:
                     dict_val = self._compile_global_ref(inst_method_key, env)
+                    chosen.append(inst_method_key)
                 elif inst_dict_key in self.env.globals:
                     dict_val = self._compile_global_ref(inst_dict_key, env)
+                    chosen.append(inst_dict_key)
                 else:
                     # Cross-module fallback: search all globals for any module's
                     # instance of this class+type combination.
@@ -1423,6 +1464,7 @@ class Compiler:
                         )
                     if found_key is not None:
                         dict_val = self._compile_global_ref(found_key, env)
+                        chosen.append(found_key)
                     else:
                         raise CodegenError(
                             f'codegen: no instance {class_short} {type_key} '
@@ -1434,6 +1476,9 @@ class Compiler:
                 else:
                     result = bapp(result, dict_val)
 
+        if self.elab is not None:
+            self.elab.calls[id(expr)] = elab_call
+
         # Apply user args
         for arg_expr in args:
             arg_val = self._compile_expr(arg_expr, env)
@@ -1443,6 +1488,69 @@ class Compiler:
                 result = bapp(result, arg_val)
 
         return result
+
+    def _compile_explicit_dict_app(self, expr: ExprApp, env: Env) -> Any:
+        """Compile `f [X.inst_C_T] … a1 … an` (Glass IR, explicit_dicts).
+
+        The same PLAN as `_compile_constrained_app` builds for the call
+        whose dictionaries were chosen implicitly: the function as a global
+        reference, then each `[X.inst_C_T]` expanded to the instance's
+        method globals, one per method of C in the codegen's method order
+        (the method law `X.inst_C_T_m`, else the single-method dict
+        `X.inst_C_T`), then the user arguments.
+        """
+        args: list = []
+        node: Any = expr
+        while isinstance(node, ExprApp):
+            args.append(node.arg)
+            node = node.fun
+        args.reverse()
+        if not isinstance(node, ExprVar):
+            raise CodegenError('codegen: [dict] argument to a non-variable',
+                               getattr(expr, 'loc', None))
+        result = self._compile_global_ref(str(node.name), env,
+                                          getattr(expr, 'loc', None))
+
+        def app(f, x):
+            return A(f, x) if env.arity == 0 else bapp(f, x)
+
+        dicts_done = False
+        for a in args:
+            if isinstance(a, ExprDictArg):
+                if dicts_done:
+                    raise CodegenError('codegen: [dict] argument after a '
+                                       'user argument', a.loc)
+                for key in self._expand_dict_bundle(a):
+                    result = app(result, self._compile_global_ref(key, env, a.loc))
+            else:
+                dicts_done = True
+                result = app(result, self._compile_expr(a, env))
+        return result
+
+    def _expand_dict_bundle(self, arg: 'ExprDictArg') -> list[str]:
+        """The method globals a `[X.inst_C_T]` dictionary argument stands for."""
+        if not isinstance(arg.expr, ExprVar):
+            raise CodegenError('codegen: a [dict] argument must name an '
+                               'instance (X.inst_Class_Type)', arg.loc)
+        bundle = str(arg.expr.name)
+        module, _, short = bundle.rpartition('.')
+        parts = short.split('_')
+        if len(parts) != 3 or parts[0] != 'inst':
+            raise CodegenError(f'codegen: {bundle!r} is not an instance '
+                               f'name (X.inst_Class_Type)', arg.loc)
+        class_short, type_key = parts[1], parts[2]
+        class_fq = self._resolve_class_fq(class_short)
+        keys = []
+        for m in self._class_methods.get(class_fq, [class_short]):
+            method_key = f'{bundle}_{m}'
+            if method_key in self.env.globals:
+                keys.append(method_key)
+            elif bundle in self.env.globals:
+                keys.append(bundle)
+            else:
+                raise CodegenError(f'codegen: no instance {bundle!r} '
+                                   f'(method {m!r})', arg.loc)
+        return keys
 
     def _compile_global_ref(self, fq: str, env: Env, loc=None) -> Any:
         """Compile a reference to a global value, respecting body vs. top-level context."""

@@ -89,7 +89,8 @@ class Printer:
     # -- expressions --------------------------------------------------------
 
     _ATOMS = (A.ExprVar, A.ExprNat, A.ExprText, A.ExprRawText, A.ExprBytes,
-              A.ExprHexBytes, A.ExprUnit, A.ExprTuple)
+              A.ExprHexBytes, A.ExprUnit, A.ExprTuple, A.ExprDictArg,
+              A.ExprDictProj)
 
     def arg(self, e: Any, ind: int) -> str:
         """`e` in an argument / operand / scrutinee position."""
@@ -103,6 +104,10 @@ class Printer:
         pad = '  ' * (ind + 1)
         if isinstance(e, A.ExprVar):
             return _qn(e.name)
+        if isinstance(e, A.ExprDictArg):
+            return f'[{self.expr(e.expr, ind)}]'
+        if isinstance(e, A.ExprDictProj):
+            return f'{e.dict_name}.{e.method}'
         if isinstance(e, A.ExprNat):
             return str(e.value)
         if isinstance(e, A.ExprText):
@@ -207,6 +212,9 @@ class Printer:
         q = (lambda n: self.qualify_type(n)) if qualify else (lambda n: n)
         if isinstance(t, A.TyVar):
             return t.name
+        if isinstance(t, A.TyDict):
+            args = ''.join(' ' + self._atom_type(a, True) for a in t.args)
+            return f'({t.name} : {t.class_name}{args})'
         if isinstance(t, A.TyCon):
             return q(_qn(t.name))
         if isinstance(t, A.TyApp):
@@ -238,7 +246,8 @@ class Printer:
 
     def _atom_type(self, t: Any, qualify: bool) -> str:
         s = self.ast_type(t, qualify)
-        if isinstance(t, (A.TyVar, A.TyCon, A.TyTuple, A.TyUnit, A.TyBottom)):
+        if isinstance(t, (A.TyVar, A.TyCon, A.TyTuple, A.TyUnit, A.TyBottom,
+                          A.TyDict)):
             return s
         return f'({s})'
 
@@ -268,6 +277,22 @@ class Printer:
         For a `let`, `type_text` replaces the source annotation (the
         renderer passes the inferred scheme) and `pin` adds `[pin#…]`.
         """
+        from bootstrap.glass_ir_elab import ElaboratedLet, GirInstance
+        if isinstance(d, ElaboratedLet):
+            if d.dicts and type_text is None:
+                raise GlassIRPrintError('a constrained let needs its type')
+            if d.dicts:
+                type_text = _with_dicts(type_text, [self.dict_type(g) for g in d.dicts])
+            return self.decl(d.decl, type_text=type_text, pin=pin)
+        if isinstance(d, GirInstance):
+            decl = d.decl
+            cons = ''
+            if d.dicts:
+                cons = ', '.join(self.dict_type(g) for g in d.dicts) + ' => '
+            args = ''.join(' ' + self._atom_type(t, True) for t in decl.type_args)
+            members = [f'  {m.name} = {self.inst_body(m.body, 2)}' for m in decl.members]
+            return (f'instance {cons}{d.class_fq}{args} {{\n' +
+                    '\n'.join(members) + '\n}')
         if isinstance(d, A.DeclLet):
             head = f'let {self.fq(d.name)}'
             if pin:
@@ -331,6 +356,10 @@ class Printer:
                     '\n'.join(items) + '\n}')
         raise GlassIRPrintError(f'unprintable declaration {type(d).__name__}')
 
+    def dict_type(self, g: Any) -> str:
+        args = ''.join(' ' + self._atom_type(a, True) for a in g.args)
+        return f'({g.name} : {g.class_fq}{args})'
+
     def inst_body(self, e: Any, ind: int) -> str:
         """An instance member body: the parser stops application at the
         next `name =`, and reads infix operators only inside parentheses,
@@ -346,6 +375,19 @@ class Printer:
                                                 for a in args)
                  for c, args in constraints]
         return ', '.join(parts) + ' => '
+
+
+def _with_dicts(type_text: str, dict_types: list[str]) -> str:
+    """Insert dictionary parameters after the `∀ ….` prefix of a type,
+    replacing any `C a =>` constraint prefix (Glass IR shows the
+    dictionaries codegen passes, not the constraints)."""
+    prefix, body = '', type_text
+    if body.startswith('∀'):
+        dot = body.index('.')
+        prefix, body = body[:dot + 1] + ' ', body[dot + 1:].lstrip()
+    if '=>' in body.split('→')[0]:
+        body = body.split('=>', 1)[1].lstrip()
+    return prefix + ' → '.join(dict_types + [body])
 
 
 def _token_text(tok: Any) -> str:
@@ -396,11 +438,18 @@ def render_scheme(scheme: Any) -> str:
     for _c, args in scheme.constraints:
         for a in args:
             scan(a)
+    # Type variables keep their names when the lexer reads them back as
+    # type variables (one letter a–q); row variables, which typecheck also
+    # names from a–q, are renamed into r–z.  Renaming only what must change
+    # keeps names shared with dictionary parameters (`(eq_a : Eq a)`) intact.
     rename: dict[str, str] = {}
+    for n in type_vars:
+        if len(n) == 1 and n in 'abcdefghijklmnopq':
+            rename[n] = n
     for names, letters in ((type_vars, 'abcdefghijklmnopq'), (row_vars, 'rstuvwxyz')):
         for n in names:
             if n not in rename:
-                taken = {v for k, v in rename.items()}
+                taken = set(rename.values())
                 rename[n] = next(l for l in letters if l not in taken)
     # `∀` lists type variables only; row variables are implicitly
     # quantified (bootstrap.parser reads `∀` followed by `a`–`q`).

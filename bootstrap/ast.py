@@ -100,6 +100,15 @@ class TyConstrained:
     loc: Loc
 
 @dataclass
+class TyDict:
+    """Glass IR `(name : Class τ…)`: a dictionary parameter in a type
+    (spec/01 §3.10).  `class_name` is fully qualified."""
+    name: str
+    class_name: str
+    args: list[Any]
+    loc: Loc
+
+@dataclass
 class TyRefined:
     name: str
     ty: Any    # Type
@@ -326,6 +335,20 @@ class ExprWith:
     expr: Any
     dict_: Any       # Expr (the dictionary)
     extra_args: list[Any]  # Expr list
+    loc: Loc
+
+@dataclass
+class ExprDictArg:
+    """Glass IR `[expr]`: an explicit dictionary argument (spec/01 §3.5).
+    `expr` names an instance bundle `X.inst_Class_Type`."""
+    expr: Any
+    loc: Loc
+
+@dataclass
+class ExprDictProj:
+    """Glass IR `d.m`: method `m` of the dictionary parameter `d`."""
+    dict_name: str
+    method: str
     loc: Loc
 
 @dataclass

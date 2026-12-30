@@ -49,6 +49,10 @@ class Parser:
         self.glass_ir = glass_ir
         self.gir_module = module
         self.pin_labels: dict[str, str] = {}
+        # id(DeclInst) → (class FQ, [(dict name, class FQ, args)]) for an
+        # instance whose constraints are named dictionaries (Glass IR).
+        self.gir_inst_dicts: dict[int, tuple] = {}
+        self._pending_inst_dicts: list | None = None
         # When True, _is_app_arg_start refuses TSnake tokens followed by ':'
         # to prevent default expressions from consuming the next class member.
         self._in_class_default = False
@@ -183,6 +187,19 @@ class Parser:
         name = '.'.join(self._parse_qual_name().parts)
         ty = self._parse_type() if self._try_eat(KIND_PUNCT, ':') else None
         return GirPinDecl(pin, name, ty, loc)
+
+    def _parse_dict_type(self) -> 'TyDict':
+        """Glass IR `(name : Class τ…)` (spec/01-glass-ir.md §3.10)."""
+        loc = self._loc()
+        self._eat(KIND_PUNCT, '(')
+        name = self._eat(KIND_SNAKE).value
+        self._eat(KIND_PUNCT, ':')
+        class_name = '.'.join(self._parse_pascal_qual().parts)
+        args = []
+        while self._is_atom_type_start():
+            args.append(self._parse_atom_type())
+        self._eat(KIND_PUNCT, ')')
+        return TyDict(name, class_name, args, loc)
 
     def _short_qual(self) -> str:
         """A class name: in Glass IR mode written fully qualified, lowered
@@ -451,6 +468,15 @@ class Parser:
 
     def _parse_class_constraints(self) -> list[tuple[str, list[Any]]]:
         """Parse optional superclass constraints before class/instance name."""
+        if (self.glass_ir and self._check(KIND_PUNCT, '(') and self._check2(KIND_SNAKE)):
+            # Glass IR instance head: (eq_a : Core.Nat.Eq a), … =>
+            dicts = [self._parse_dict_type()]
+            while self._try_eat(KIND_PUNCT, ','):
+                dicts.append(self._parse_dict_type())
+            self._eat(KIND_PUNCT, '=>')
+            self._pending_inst_dicts = dicts
+            return [(d.class_name.rsplit('.', 1)[-1], [_lower_type_names(a) for a in d.args])
+                    for d in dicts]
         # Lookahead: if we see PascalName AtomType+ => we have constraints
         saved = self.pos
         constraints = []
@@ -517,8 +543,16 @@ class Parser:
     def _parse_instance_decl(self) -> DeclInst:
         loc = self._loc()
         self._eat(KIND_KEYWORD, 'instance')
+        self._pending_inst_dicts = None
         constraints = self._parse_class_constraints()
-        name = self._short_qual()
+        inst_dicts, self._pending_inst_dicts = self._pending_inst_dicts, None
+        class_fq = None
+        if self.glass_ir:
+            class_qn = self._parse_pascal_qual()
+            class_fq = '.'.join(class_qn.parts)
+            name = class_qn.parts[-1]
+        else:
+            name = self._eat(KIND_PASCAL).value
         type_args = []
         while self._is_atom_type_start():
             type_args.append(self._lower_type(self._parse_atom_type()))
@@ -531,7 +565,11 @@ class Parser:
             m_body = self._parse_inst_member_body()
             members.append(InstanceMember(m_name, m_body, m_loc))
         self._eat(KIND_PUNCT, '}')
-        return DeclInst(constraints, name, type_args, members, loc)
+        decl = DeclInst(constraints, name, type_args, members, loc)
+        if self.glass_ir:
+            self.gir_inst_dicts[id(decl)] = (class_fq, [
+                (d.name, d.class_name, d.args) for d in (inst_dicts or [])])
+        return decl
 
     def _parse_inst_member_body(self) -> Any:
         """Parse an instance member body expression.
@@ -759,6 +797,11 @@ class Parser:
         if t.kind == KIND_PASCAL:
             name = self._parse_pascal_qual()
             return TyCon(name, loc)
+
+        if (self.glass_ir and t.kind == KIND_PUNCT and t.value == '('
+                and self._check2(KIND_SNAKE)
+                and self.tokens[min(self.pos + 2, len(self.tokens) - 1)].value == ':'):
+            return self._parse_dict_type()
 
         if t.kind == KIND_PUNCT and t.value == '(':
             self._advance()
@@ -1117,6 +1160,15 @@ class Parser:
         return False
 
     def _parse_app_arg(self) -> Any:
+        if self.glass_ir and self._check(KIND_PUNCT, '['):
+            # Glass IR DictArg (spec/01-glass-ir.md §3.5).  Resolved ASTs
+            # hold no list literals (scope.resolve desugars them), so `[` in
+            # argument position is unambiguous.
+            loc = self._loc()
+            self._advance()
+            e = self._parse_expr()
+            self._eat(KIND_PUNCT, ']')
+            return ExprDictArg(e, loc)
         if self._check(KIND_KEYWORD, 'handle'):
             return self._parse_handle_expr()
         if self._check(KIND_KEYWORD, 'match'):
@@ -1301,6 +1353,14 @@ class Parser:
         if t.kind == KIND_OP and t.value == '⊤':
             self._advance()
             return ExprUnit(loc)
+
+        # Glass IR dictionary projection: d.m
+        if (self.glass_ir and t.kind == KIND_SNAKE and self._check2(KIND_PUNCT, '.')
+                and self.tokens[min(self.pos + 2, len(self.tokens) - 1)].kind == KIND_SNAKE):
+            d = self._advance().value
+            self._advance()
+            m = self._advance().value
+            return ExprDictProj(d, m, loc)
 
         # Variable or constructor (possibly qualified)
         if t.kind in (KIND_SNAKE, KIND_TYPEVAR, KIND_ROWVAR, KIND_PASCAL):
