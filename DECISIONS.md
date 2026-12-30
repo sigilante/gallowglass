@@ -883,6 +883,58 @@ If the limitation bites in practice, the fix is to wire `BPLAN.Equal`
 through bplan_deps + scope + sanity tests and swap
 `cg_find_first_fq_for_law` to use it for the inner predicate.
 
+## Dictionaries chosen by type (#133)
+
+### Why does the type checker, not codegen, choose dictionaries?
+
+Which dictionary a use takes is a fact about types: the instantiation of
+the callee's type variables at that use.  Codegen used to guess it from
+the syntax of the first argument, which gave every constraint the same
+instance and could not see a variable that only the return type or a
+later argument mentions.  The type checker already computes the
+instantiation and threw it away (`_instantiate`).  It now records it per
+use (`Evidence.obligations`), and codegen only maps a type to a
+dictionary.  The alternative, re-deriving the instantiation in codegen
+from `expr_types`, would duplicate unification badly and still miss
+return-only variables and method uses inside bodies.
+
+### Why are dictionaries keyed by (class, type variable)?
+
+A constrained let's dictionary parameters were bound by method name, so
+two dictionaries of one class shadowed each other.  They are now bound as
+`C#v#m` (a name no source can write); only their order reaches PLAN, so
+single-variable programs compile to the same bytes.  For the key to mean
+anything, the let's type variables must stay polymorphic: after its body
+is checked they must still be distinct, unsolved metas, or the annotation
+is more general than the body, a type error.  This is checked after the
+fact rather than by checking against rigid variables, so it cannot newly
+reject unconstrained code.
+
+### Why does a colliding name mean the method only inside a constrained let?
+
+`class Add a { add }` beside `let add : Nat → Nat → Nat` (Core.Nat) gives
+both the fq `Core.Nat.add`, and the type checker kept one type (#128).
+Codegen has always compiled the name as the dictionary's method inside a
+function constrained by the class, and as the let elsewhere.  The type
+checker now follows the same rule, which is what lets lesson 05's
+`add_iv : ∀ i. IvArith i => …` check as polymorphic.  #128 itself (one fq
+for two things) stays open.
+
+### What is still guessed or refused
+
+- Instance bodies keep binding their context by method name, one per
+  class, so an instance context may constrain only one type variable, and
+  an instance at a multi-argument type (`Eq Result`) is used only where
+  its arguments are one type (or unsolved).  Two-variable contexts need
+  applied instance heads (`Eq (Result a b)`) and are refused.
+- Class defaults were never type-checked.  They are now, so their calls
+  carry evidence, but a default that does not check (Core.Nat's match a
+  `Bool` against `0`) is tolerated and records none.
+- The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
+  has no type checker and keeps the first-argument rule, so it would
+  miscompile the multi-variable cases the bootstrap now compiles.  No
+  self-host fixture uses them; the bootstrap is the reference.
+
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 
 A law refers to itself as `N(0)`. Until v1.0.1 the bootstrap resolved that

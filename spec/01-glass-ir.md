@@ -291,10 +291,10 @@ Rules:
 
 **Bootstrap dictionary ABI.** The Python bootstrap does not pass dictionary records. Glass IR shows what it does pass:
 
-- A constraint is expanded to its superclasses first (`Ord a` becomes `Eq a`, then `Ord a`), and the expansion keeps one entry per *class*: two constraints of the same class share one dictionary (a known limitation, not the semantics above).
+- A constraint is expanded to its superclasses first (`Ord a` becomes `Eq a`, then `Ord a`), and the expansion keeps one entry per class *and type variable*: `Size a, Size b` are two dictionaries, `Ord a, Eq a` share the one `Eq a`. Each constraint names one type variable.
 - Each expanded constraint is one `DictType` parameter, named from the class and its type variable (`(eq_a : Core.Nat.Eq a)`), bound by the definition's lambda before the user's parameters, and the body refers to its methods as `eq_a.eq`.
 - At run time one `DictType` is one PLAN parameter *per method* of its class, in the codegen's method order; the superclass is a separate `DictType`, not a projection of the primary one.
-- A constrained instance names its dictionaries in its head: `instance (eq_a : Core.Nat.Eq a) => Core.Nat.Eq Core.List.List { … }`.
+- A constrained instance names its dictionaries in its head: `instance (eq_a : Core.Nat.Eq a) => Core.Nat.Eq Core.List.List { … }`. Its context may constrain only one type variable (an instance head is a bare type constructor, so a use site gives every context dictionary the instance of one type argument), and an instance whose type takes several arguments (`Eq Result`) is used only where they are one type, or unsolved.
 
 Every dictionary in a fragment is one codegen actually chose, recorded while it compiled (`Compiler(record_elaboration=True)`); where the record cannot be written in this syntax, the renderer refuses (`ElaborationError`) rather than show something else. One such case: a class default is one body that codegen compiles once for each instance that uses it, so nothing in it is recorded. A default that calls a constrained function or another class's method would need a dictionary that differs by instance, so the renderer refuses the class, and the module round trip reports that module as failing. Defaults that use only their own class's methods (the prelude's) render.
 
@@ -317,7 +317,13 @@ Rules:
 - The resolved dictionary instance is passed as a `DictArg` (`[expr]`).
 - When the dictionary is a composite (e.g., `Ord (List a)` built from `Ord a`), the full construction expression appears inside the brackets.
 
-**Bootstrap.** A dictionary argument names an instance bundle, `[X.inst_C_T]` for the instance of class `C` at type `T` defined in module `X`; it stands for that instance's method globals `X.inst_C_T_m`, one per method of `C` (for a one-method class, `X.inst_C_T` is the method itself). The instance is chosen from the first user argument's type. The bootstrap builds no composite dictionaries, so none appear.
+**Bootstrap.** Which dictionary a use takes comes from the type checker: for each use of a constrained function it records the types the function's variables are instantiated at, and for each class method the type it is used at (`typecheck_with_evidence`). A dictionary argument is one of:
+
+- `[X.inst_C_T]`, the instance bundle of class `C` at type `T` defined in module `X`. It stands for that instance's method globals `X.inst_C_T_m`, one per method of `C` (for a one-method class, `X.inst_C_T` is the method itself).
+- `[X.inst_C_T [d₁] …]`, a composite: a constrained instance's bundle applied to the dictionaries its context takes, `[Core.List.inst_Eq_List [Core.Nat.inst_Eq_Nat]]` for `Eq (List Nat)`.
+- `[d]`, a dictionary parameter in scope passed on, `Compiler.second [size_a] [size_b] x y`.
+
+A method used through a dictionary parameter is written `d.m`; a method used at a type the program fixes is written as the instance's method global, applied to its context's dictionaries if it has any (`Compiler.inst_Size_Nat_size 0`). A constrained function used as a value, not called, is written with its dictionary arguments too.
 
 Inside an instance, a reference to one of its own class's methods means that instance's method (codegen binds the class method's name while it compiles the instance); Glass IR writes it as the instance's method global. A class-method name that compiled to some instance's method elsewhere is written as that instance's global too, unless the name is also a real definition of the same value (the `class Add a { add }` beside `let add` pattern, issue #128).
 
@@ -857,5 +863,6 @@ The compiler extracted `Core.Text.split "\n" (Core.Text.from_bytes raw)` into a 
 | Issue | Resolution |
 |-------|------------|
 | Initial draft | Document created with full grammar, elaboration rules, semantic types, round-trip specification, context budget system, mode switching rules, debugger integration, and examples |
+| Dictionaries by type (2026-12-31) | The bootstrap chooses dictionaries from the type checker's evidence (#133): one dictionary per class and type variable (§4.1), composite and passed-on dictionary arguments, `d.m` per variable, and instance method globals at fixed types (§4.2); single-variable instance contexts (§4.1) |
 | Bootstrap fragment checks (2026-12-31) | Review of the round trip: the `Snapshot` hash is the pin store's (§2.3); class defaults that need a dictionary are refused (§4.1); §6.3a now separates the PLAN layer from `verify`, which compares with the canonical fragment, gates the module round trip on the slots PLAN forgets and on written qualifiers, adds a review module to the corpus, and adds the `unchecked` status; stubs and part-splitting corrected (§7.3, §7.4); the parser's acceptance in Glass IR mode stated (§8.3) |
 | Bootstrap round trip (2026-12-30) | Notes on what the Python bootstrap implements: PinLit prefixes and the two hash regimes (§3.4), the flat dictionary ABI and instance bundles (§4.1, §4.2), what the round trip verifies and on which corpora (§6.3a), the reference tokenizer and pin elision (§7), Glass IR mode restrictions and supporting declarations (§8) |

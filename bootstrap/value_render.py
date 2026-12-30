@@ -4,8 +4,9 @@ Type-driven runtime-value renderer.
 Renders a runtime PLAN value (``P``/``L``/``A``/``N``) alongside its
 inferred type to produce user-facing text. Used by the Jupyter kernel
 as a fallback when the user-level ``Show`` typeclass either has no
-instance for the result type or fails to fully reduce (the bootstrap
-codegen's nested-dictionary insertion gap on constrained instances).
+instance for the result type or fails to fully reduce (it was written
+for the codegen's old gap, before #133, where a constrained instance
+got no dictionary for its context).
 
 The renderer is type-driven: it walks the runtime value alongside its
 type, looks up constructor names in the compiler's ``con_info``

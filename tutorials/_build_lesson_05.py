@@ -128,8 +128,8 @@ Assumes `02-typeclasses.ipynb` — constrained wrappers, instance syntax.'''),
              '    }\n'
              '}'),
 
-    ('md', 'The dispatch wrapper — same pattern as lesson 02; `show` only '
-           'fires through a `let` whose type carries the `Show` constraint:'),
+    ('md', 'A generic wrapper, the same pattern as lesson 02: `as_text` '
+           'works at any type with a `Show` instance:'),
     ('code', 'let as_text : ∀ a. Show a => a → Text = λ xx → show xx'),
     ('code', 'as_text (MkInterval 3 7)'),
 
@@ -164,8 +164,9 @@ Assumes `02-typeclasses.ipynb` — constrained wrappers, instance syntax.'''),
              '}'),
 
     ('md', '## Constrained wrappers\n\n'
-           'Dispatch fires through a `let` whose type carries the constraint. '
-           'Define thin wrappers — these are the entry points callers use:'),
+           'A function that works for any `IvArith` type carries the '
+           'constraint in its type. These thin wrappers are the entry points '
+           'callers use:'),
     ('code', 'let add_iv : ∀ i. IvArith i => i → i → i\n'
              '  = λ aa bb → iv_add aa bb'),
     ('code', 'let mul_iv : ∀ i. IvArith i => i → i → i\n'
@@ -354,7 +355,7 @@ Assumes `02-typeclasses.ipynb` — constrained wrappers, instance syntax.'''),
            '- **`spec/05-type-system.md`** — the full typeclass and constraint '
            'specification.\n'
            '- **`doc/phrasebook.md`** — canonical Gallowglass patterns, '
-           'including the typeclass dispatch idiom used throughout this notebook.'),
+           'including the constrained-function idiom used throughout this notebook.'),
 ]
 
 

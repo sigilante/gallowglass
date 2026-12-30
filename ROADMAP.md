@@ -195,6 +195,22 @@ heuristic can't pattern-match. Three new tests in
 `tests/bootstrap/test_typeclasses.py` cover the new path plus the
 no-typecheck fallback.
 
+**M11.7 — Dictionaries chosen by type (#133):** ✅
+The heuristics of M11.3 and M11.6 miscompiled silently: one dictionary per
+class (`Size a, Size b` shared one), every constraint's instance from the
+first argument's type, no dictionary for a constrained instance's context,
+none passed on from one constrained function to another.  The type checker
+now records evidence (`typecheck_with_evidence`): per use of a constrained
+function, the instantiation of its type variables; per class method use,
+its type.  Codegen resolves each to a dictionary parameter keyed (class,
+type variable) or to an instance applied to its context's dictionaries;
+`_infer_type_key` and the no-typecheck fallback are gone, and constrained
+code without evidence is a located `CodegenError`.  PLAN and PinIds of the
+prelude, the G3 fixtures and the self-host seed are unchanged.  Open:
+instance contexts over two type variables (`(Eq a, Eq b) => Eq (Result a
+b)`), and the self-host compiler, which has no type checker and keeps the
+first-argument rule (DECISIONS.md §"Dictionaries chosen by type").
+
 **Unblocked by M11:** `Show`, `Eq`, `Ord`, `Add`, `Serialize` instances. The
 standard prelude becomes expressible without explicit dictionary passing.
 

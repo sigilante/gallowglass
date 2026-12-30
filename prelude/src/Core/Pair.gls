@@ -44,8 +44,8 @@ let swap : ∀ a b. Pair a b → Pair b a
 
 -- Show / Debug instances assume the pair's two components share the
 -- same type, mirroring `instance Eq a => Eq Result`. The bootstrap
--- compiler doesn't yet support dual-class constraints
--- (`(Show a, Show b) =>`) — see the note on Result's Eq instance.
+-- doesn't yet support two-variable instance contexts
+-- (`Show a, Show b =>`) and refuses a use at unequal types (#133).
 -- For asymmetric pairs (e.g. `Pair Text Nat`), users can render via
 -- `text_concat` directly until that lands.
 
