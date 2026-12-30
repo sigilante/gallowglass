@@ -134,6 +134,11 @@ name+arity in `Plan.hs:op 66`; see `bootstrap/bplan_deps.py`. Output format:
 Plan Assembler text (`vendor/reaver/src/hs/PlanAssembler.hs`). Hash algorithm:
 BLAKE3-256.
 
+PLAN v1 (`plan.md`, `seed.md`) is a port in progress (`plans/plan-v1-port.md`):
+codegen spells v1 law bodies under the `bootstrap.target_v1.V1` target
+(`bootstrap/target.py`; Reaver is the default), and there a PinId is the
+SHA-256 of the seed per `seed.md`.
+
 All Gallowglass types are erased at compile time. The PLAN output is untyped. Type errors are purely a Gallowglass-layer concern.
 
 ## Current Capability
@@ -184,6 +189,10 @@ python3 -m pytest tests/compiler/   # self-hosting compiler tests
 python3 -m pytest tests/prelude/    # prelude tests
 python3 -m pytest tests/reaver/     # Reaver runtime gate (skipped if absent)
 python3 -m pytest tests/            # all tests
+
+# PLAN v1 port: evaluate on marduk.v1 (codegen spells v1; modules marked
+# reaver_only and tests/reaver/ still run Reaver -- see tests/conftest.py)
+PYTHONPATH=~/Code/marduk/packages/marduk GALLOWGLASS_BACKEND=v1 python3 -m pytest tests/
 ```
 
 ### Test skip categories
@@ -208,13 +217,14 @@ Skips are all expected and fall into a small number of categories:
 - Abort never appears in an effect row.
 - External effects must be in the row of any function crossing the VM boundary.
 - Canonical SCC ordering is lexicographic by name — any deviation changes PinIds.
-- BLAKE3-256 is the spec-required hash algorithm. The bootstrap soft-falls
+- BLAKE3-256 is the spec-required hash algorithm (Reaver target; under the
+  v1 target PinIds are SHA-256 of `seed.md` seeds, `bootstrap/pin.py`). The bootstrap soft-falls
   back to SHA-256 with a warning if the `blake3` pip package is missing —
   PinIds in that mode are not spec-compliant. Install via
   `pip install -r requirements.txt`. AUDIT.md A3 tracks tightening this.
 - `Show` and `Debug` are distinct typeclasses. Never conflate them.
 - Contracts must be statable from the mathematical specification alone.
-- Pin content is reduced to WHNF + law spine — **not** to full normal form. Do not assume or assert full normalization of pin contents.
+- Pin content is reduced to WHNF + law spine — **not** to full normal form. Do not assume or assert full normalization of pin contents. (Reaver path. A PLAN v1 seed holds a normal value, so under the v1 target `bootstrap.emit_v1.link`, and the PinIds computed from it, normalise fully.)
 - Every user-facing diagnostic (`ParseError`, `ScopeError`, `TypecheckError`, `CodegenError`) carries a `Loc` and prints `file:line:col: error: <msg>`. New error sites in user-reachable paths must plumb a `Loc` through. Bare-message errors are reserved for compiler-internal invariants the user can't trigger.
 
 ## Bootstrap Codegen Pitfalls (read before touching `bootstrap/codegen.py`)

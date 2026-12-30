@@ -59,17 +59,19 @@ jobs:
           GG_RUN_TUTORIALS: ${{ steps.tut_changed.outputs.tutorials == 'true' && '1' || '0' }}
         run: python3 -m pytest tests/bootstrap/ tests/compiler/ tests/prelude/ tests/sanity/ tests/demos/ -v --tb=short
 
-  # ── PLAN v1 shadow (not gating yet) ───────────────────────────────────
+  # ── PLAN v1 (gating) ──────────────────────────────────────────────────
   # The tests that evaluate through dev.harness.eval, run on PLAN v1:
-  # gallowglass output lowered by bootstrap/emit_v1.py and evaluated by
-  # marduk.v1, linked as bootstrap.emit_v1.link links them.  Shadow only
-  # (continue-on-error): red until the stale-emit-jet fix (PR #115) reaches
-  # this branch, then to be made gating; see plans/plan-v1-port.md.  The
-  # lowering itself is gated above, by tests/bootstrap/test_emit_v1.py.
+  # GALLOWGLASS_BACKEND=v1 makes codegen spell v1 (bootstrap/target_v1.py)
+  # and the harness reads it with bootstrap.emit_v1.Reader, evaluated by
+  # marduk.v1.  Gating since 2026-12-30 (the job id keeps its old name,
+  # plan-v1-shadow); see plans/plan-v1-port.md.  Gated above, in the
+  # harness job:
+  # v1 codegen seed for seed against the Reaver->v1 oracle
+  # (test_target_v1.py, test_v1_oracle.py), linking and PinIds
+  # (test_emit_v1.py), and the v1 pin store (test_pin_store_v1.py).
   plan-v1-shadow:
-    name: PLAN v1 shadow (marduk.v1)
+    name: PLAN v1 (marduk.v1)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +109,12 @@ jobs:
           tests/compiler/test_scope.py tests/compiler/test_m12_effects.py
           tests/compiler/test_m15.py tests/compiler/test_emit.py
           tests/compiler/test_selfhost.py tests/demos/test_csv_table.py
+          tests/bootstrap/test_codegen.py tests/bootstrap/test_coverage_gaps.py
+          tests/bootstrap/test_modules.py tests/bootstrap/test_programs.py
+          tests/bootstrap/test_typeclasses.py tests/bootstrap/test_m20_syntax.py
+          tests/compiler/test_lexer.py tests/compiler/test_driver.py
+          tests/demos/test_calculator.py tests/demos/test_prelude_use.py
+          tests/prelude/test_core_combinators.py tests/prelude/test_core_nat.py
 
   # ── Reaver runtime gate (parallel matrix) ─────────────────────────────
   # Three parallel jobs against vendor/reaver's plan-assembler:

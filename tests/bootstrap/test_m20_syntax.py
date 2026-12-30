@@ -8,7 +8,7 @@ from bootstrap.scope import resolve, ScopeError, Env, BindingValue
 from bootstrap.codegen import compile_program
 from bootstrap.ast import ExprLet, ExprLam, ExprOp, PatVar, DeclExport
 from bootstrap.lexer import Loc
-from dev.harness.plan import evaluate
+from dev.harness.eval import bevaluate as evaluate
 
 
 def pipeline(src: str, module: str = 'Test') -> dict:

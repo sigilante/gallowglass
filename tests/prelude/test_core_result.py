@@ -14,13 +14,21 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, N, L, P, make_bplan_law
-from dev.harness.plan import evaluate as plan_evaluate, apply as plan_apply
-from dev.harness.eval import bevaluate
+from dev.harness.plan import A, N, L, P
+from dev.harness.eval import bevaluate, prim_law
 from dev.harness.eval import apply as _bapply
 
 def apply(f, x):
     return _bapply(f, x)
+
+def _ok_inc():
+    """``λ x → Ok (Inc x)``, spelled for the current codegen target: the
+    Ok constructor (tag 0) applied to a call of the Inc op."""
+    from bootstrap import target
+    t = target.current()
+    inc_call = t.call(t.quote(prim_law('Inc', 1)), N(1))
+    return L(1, 0, t.call(t.quote(N(0)), inc_call))
+
 
 def evaluate(v):
     return bevaluate(v)
@@ -134,7 +142,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_map_ok_on_ok(self):
         """map_ok inc (Ok 10) = Ok 11"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_ok'), inc_fn), mk_ok(N(10))))
         # Result should be Ok 11 = A(0, 11)
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
@@ -143,7 +151,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_map_ok_on_err(self):
         """map_ok inc (Err 99) = Err 99"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_ok'), inc_fn), mk_err(N(99))))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertEqual(result.head, 1)  # tag Err
@@ -153,7 +161,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_map_err_on_err(self):
         """map_err inc (Err 10) = Err 11"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_err'), inc_fn), mk_err(N(10))))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertEqual(result.head, 1)  # tag Err
@@ -161,7 +169,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_map_err_on_ok(self):
         """map_err inc (Ok 42) = Ok 42"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(apply(apply(self.fn('map_err'), inc_fn), mk_ok(N(42))))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertEqual(result.head, 0)  # tag Ok
@@ -171,11 +179,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_bind_result_ok(self):
         """bind_result (Ok 10) (λx → Ok (x+1)) = Ok 11"""
-        # Body: Ok (Inc x) — wrap the BPLAN Inc dispatch in the Ok ctor (tag 0).
-        # Inner: ((P("B")) ("Inc" slot_1)).
-        from dev.harness.plan import B_PIN as _B, str_nat as _strnat
-        inc_call = A(A(0, _B), A(A(0, A(0, _strnat('Inc'))), 1))
-        ok_inc = L(1, 0, A(A(0, A(0, 0)), inc_call))
+        ok_inc = _ok_inc()
         result = evaluate(apply(apply(self.fn('bind_result'), mk_ok(N(10))), ok_inc))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertEqual(result.head, 0)  # tag Ok
@@ -183,11 +187,7 @@ class TestCoreResultHarness(unittest.TestCase):
 
     def test_bind_result_err(self):
         """bind_result (Err 99) f = Err 99 (f not called)"""
-        # Body: Ok (Inc x) — wrap the BPLAN Inc dispatch in the Ok ctor (tag 0).
-        # Inner: ((P("B")) ("Inc" slot_1)).
-        from dev.harness.plan import B_PIN as _B, str_nat as _strnat
-        inc_call = A(A(0, _B), A(A(0, A(0, _strnat('Inc'))), 1))
-        ok_inc = L(1, 0, A(A(0, A(0, 0)), inc_call))
+        ok_inc = _ok_inc()
         result = evaluate(apply(apply(self.fn('bind_result'), mk_err(N(99))), ok_inc))
         self.assertTrue(result.type == 'app', f'Expected App, got {result}')
         self.assertEqual(result.head, 1)  # tag Err
@@ -200,11 +200,9 @@ class TestCoreResultHarness(unittest.TestCase):
         nat_eq = self.c['Core.Nat.inst_Eq_Nat_eq']
         nat_neq = self.c['Core.Nat.inst_Eq_Nat_neq']
         r = eq_res
-        r = plan_apply(r, nat_eq)
-        r = plan_apply(r, nat_neq)
-        r = plan_apply(r, x)
-        r = plan_apply(r, y)
-        return plan_evaluate(r)
+        for arg in (nat_eq, nat_neq, x, y):
+            r = _bapply(r, arg)
+        return bevaluate(r)
 
     def test_eq_ok_ok_equal(self):
         self.assertEqual(self._eq_result(mk_ok(N(5)), mk_ok(N(5))), 1)

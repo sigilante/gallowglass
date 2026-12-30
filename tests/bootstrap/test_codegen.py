@@ -25,8 +25,12 @@ from bootstrap.glass_ir_debug import (
     debug_dump_plan_value as render_value,
     decode_name,
 )
-from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app, evaluate
+from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
+from dev.harness.eval import bevaluate as evaluate
 from dev.harness.seed import save_seed, load_seed
+from bootstrap import target as _target
+import pytest
+
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +76,9 @@ def round_trip(src: str, name: str, module: str = 'Test'):
     Compile, emit to seed, reload, and evaluate.
     Returns the evaluated PLAN value.
     """
-    compiled = pipeline(src, module)
+    # The legacy seed format holds Reaver-form values only.
+    with _target.using(_target.REAVER):
+        compiled = pipeline(src, module)
     fq = f'{module}.{name}'
     seed_bytes = emit(compiled, fq)
     loaded = load_seed(seed_bytes)
@@ -172,7 +178,7 @@ def test_text_hello():
 
 def test_text_in_lambda_body():
     """Text literal inside a lambda (law body arity>0) still encodes as pair."""
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     v = val_of('let get_greeting : Nat → Text = λ _ → "hi"', 'get_greeting')
     assert is_law(v)
     result = evaluate(apply(v, N(0)))
@@ -290,7 +296,7 @@ def test_identity_eval():
     """Evaluating (id 42) = 42."""
     src = 'let id_fn = λ x → x'
     id_law = eval_val(src, 'id_fn')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     result = evaluate(apply(id_law, N(42)))
     assert is_nat(result) and result == 42
 
@@ -308,7 +314,7 @@ def test_const_eval():
     """Evaluating (const 10 20) = 10."""
     src = 'let const_fn = λ x y → x'
     const_law = eval_val(src, 'const_fn')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     result = evaluate(apply(apply(const_law, N(10)), N(20)))
     assert is_nat(result) and result == 10
 
@@ -356,7 +362,7 @@ def test_if_in_lambda():
     """let cond_fn bb = if bb then 1 else 0  →  law, evaluates correctly."""
     src = 'let cond_fn = λ bb → if bb then 1 else 0'
     cond_fn = eval_val(src, 'cond_fn')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(cond_fn, N(1))) == 1  # True → 1
     assert evaluate(apply(cond_fn, N(0))) == 0  # False → 0
 
@@ -381,7 +387,7 @@ let check_zero = λ nn → match nn {
 }
 '''
     fn = eval_val(src, 'check_zero')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(0))) == 99
     assert evaluate(apply(fn, N(1))) == 0
     assert evaluate(apply(fn, N(5))) == 0
@@ -397,7 +403,7 @@ let classify = λ nn → match nn {
 }
 '''
     fn = eval_val(src, 'classify')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(0))) == 10
     assert evaluate(apply(fn, N(1))) == 20
     assert evaluate(apply(fn, N(2))) == 30
@@ -479,7 +485,7 @@ def test_local_let_in_lambda():
     """Local let inside a lambda body (returns the original arg, not the let-bound val)."""
     src = 'let add_ten = λ x → let result = 10 in x'
     fn = eval_val(src, 'add_ten')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     result = evaluate(apply(fn, N(5)))
     assert is_nat(result) and result == 5
 
@@ -518,7 +524,7 @@ def test_round_trip_identity():
     """Round-trip identity law through seed."""
     v = round_trip('let id_fn = λ x → x', 'id_fn')
     assert is_law(v)
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     result = evaluate(apply(v, N(7)))
     assert is_nat(result) and result == 7
 
@@ -526,7 +532,8 @@ def test_round_trip_identity():
 def test_round_trip_if():
     """Round-trip if/then/else through seed."""
     src = 'let main = if True then 10 else 20'
-    compiled = pipeline(src)
+    with _target.using(_target.REAVER):       # legacy seed format: Reaver form
+        compiled = pipeline(src)
     seed_bytes = emit(compiled, 'Test.main')
     loaded = load_seed(seed_bytes)
     v = evaluate(loaded)
@@ -552,7 +559,8 @@ def test_emit_all():
 let foo = 1
 let bar = 2
 '''
-    compiled = pipeline(src)
+    with _target.using(_target.REAVER):       # legacy seed format: Reaver form
+        compiled = pipeline(src)
     seed_bytes = emit_all(compiled)
     loaded = load_seed(seed_bytes)
     # Should load without exception
@@ -634,7 +642,7 @@ let descend = fix λ f n → match n {
 }
 '''
     fn = eval_val(src, 'descend')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(3))) == 0
     assert evaluate(apply(fn, N(0))) == 0
 
@@ -648,7 +656,7 @@ let countdown = fix λ f n → match n {
 }
 '''
     fn = eval_val(src, 'countdown')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(5))) == 42
     assert evaluate(apply(fn, N(0))) == 42
 
@@ -673,7 +681,7 @@ let pred_fn = fix λ f n → match n {
 }
 '''
     fn = eval_val(src, 'pred_fn')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     # f(0) = 1, f(1) = 0 (predecessor of 1), f(3) = 2 (predecessor of 3)
     assert evaluate(apply(fn, N(0))) == 1
     assert evaluate(apply(fn, N(1))) == 0
@@ -741,7 +749,7 @@ let is_odd = λ n → match n {
 }
 '''
     compiled = pipeline(src)
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     is_even = evaluate(compiled['Test.is_even'])
     is_odd  = evaluate(compiled['Test.is_odd'])
 
@@ -776,7 +784,7 @@ let mod3_is_2 = λ n → match n {
 }
 '''
     compiled = pipeline(src)
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     f0 = evaluate(compiled['Test.mod3_is_0'])
     f1 = evaluate(compiled['Test.mod3_is_1'])
     f2 = evaluate(compiled['Test.mod3_is_2'])
@@ -1154,7 +1162,7 @@ let func : Nat → Nat → Nat
 '''
     # f 0 7 = let b = 7 in b = 7
     fn = eval_val(src, 'func')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(apply(fn, N(0)), N(7))) == 7
     # f 5 7 = 5 (wildcard arm)
     assert evaluate(apply(apply(fn, N(5)), N(7))) == 5
@@ -1175,7 +1183,7 @@ let func : Nat → Nat → Nat
     }
 '''
     fn = eval_val(src, 'func')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     # f 0 0 = let b = 0 in match 0 { 0 → x = 0 } → 0
     assert evaluate(apply(apply(fn, N(0)), N(0))) == 0
     # f 0 5 = let b = 5 in match 5 { _ → b = 5 } → 5
@@ -1201,7 +1209,7 @@ let count_down : Nat → Nat
     # If self-ref capture is broken, this either loops forever or
     # raises CodegenError at compile time.
     fn = eval_val(src, 'count_down')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(0))) == 0
     assert evaluate(apply(fn, N(5))) == 0
     assert evaluate(apply(fn, N(20))) == 0
@@ -1219,7 +1227,7 @@ let outer : Nat → Nat
   = λ x → let helper = λ y → let z = y in z in helper x
 '''
     fn = eval_val(src, 'outer')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(7))) == 7
     assert evaluate(apply(fn, N(0))) == 0
 
@@ -1258,7 +1266,7 @@ let func : Nat → Nat
     }
 '''
     fn = eval_val(src, 'func')
-    from dev.harness.plan import apply
+    from dev.harness.eval import apply
     assert evaluate(apply(fn, N(0))) == 10
     assert evaluate(apply(fn, N(99))) == 99
 
@@ -1273,7 +1281,8 @@ let func : Nat → Nat
       let bbb = aaa in
       bbb
 '''
-    v = val_of(src, 'func')
+    with _target.using(_target.REAVER):       # Reaver's let form (v1: one table)
+        v = val_of(src, 'func')
     assert is_law(v)
     body = v.body
     # Outer: (1 rhs1 inner)

@@ -34,7 +34,11 @@ def compile_module():
 # Layer 1a: harness correctness
 # ---------------------------------------------------------------------------
 
-from dev.harness.plan import A, N, L, P, evaluate, apply as plan_apply, make_bplan_law
+from dev.harness.plan import A, N, L, P
+from dev.harness.eval import prim_law
+from dev.harness.eval import bevaluate as evaluate, apply as plan_apply
+import pytest
+
 
 
 class TestCoreCombinatorsHarness(unittest.TestCase):
@@ -48,13 +52,13 @@ class TestCoreCombinatorsHarness(unittest.TestCase):
 
     def test_pipe(self):
         """pipe 10 inc = 11"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(plan_apply(plan_apply(self.fn('pipe'), N(10)), inc_fn))
         self.assertEqual(result, 11)
 
     def test_compose(self):
         """compose inc inc 10 = 12"""
-        inc_fn = make_bplan_law("Inc", 1)
+        inc_fn = prim_law("Inc", 1)
         result = evaluate(plan_apply(plan_apply(plan_apply(
             self.fn('compose'), inc_fn), inc_fn), N(10)))
         self.assertEqual(result, 12)

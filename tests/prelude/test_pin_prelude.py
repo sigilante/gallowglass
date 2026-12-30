@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from bootstrap.build import build_modules
 from bootstrap.pin import build_manifest, compute_pin_id
 from dev.harness.eval import bevaluate, register_prelude_jets
-from dev.harness.eval import apply as _bapply
+from dev.harness.eval import apply as _bapply, backend_name
 from dev.harness.plan import A, N, P, is_pin
 from dev.harness.pin_store import PinStore
 
@@ -148,9 +148,22 @@ class TestPinCycleIntegration(unittest.TestCase):
                 pin_ids[fq] = store.save(self.plain[fq])
 
             # Resolve and verify
+            if backend_name != 'v1':
+                for fq in fqs:
+                    resolved = store.resolve(pin_ids[fq])
+                    self.assertEqual(resolved, self.plain[fq])
+
+            # A fresh store reads the files back (no cache).
+            fresh = PinStore(d)
             for fq in fqs:
-                resolved = store.resolve(pin_ids[fq])
-                self.assertEqual(resolved, self.plain[fq])
+                resolved = fresh.resolve(pin_ids[fq])
+                if backend_name == 'v1':
+                    # The store holds marduk.v1 pins (seed.md seeds).
+                    self.assertEqual(compute_pin_id(resolved), pin_ids[fq])
+                else:
+                    self.assertEqual(resolved, self.plain[fq])
+            add = fresh.resolve(pin_ids['Core.Nat.add'])
+            self.assertEqual(bevaluate(_bapply(_bapply(add, N(3)), N(4))), 7)
 
     def test_manifest_all_pins_resolve(self):
         """All manifest PinIds correspond to valid, resolvable values."""
@@ -163,6 +176,14 @@ class TestPinCycleIntegration(unittest.TestCase):
         for fq, pin_id in all_pins.items():
             self.assertEqual(len(pin_id), 64, f"bad PinId length for {fq}")
             int(pin_id, 16)  # should not raise
+        # ...and names a seed in a store holding the whole build.
+        self.assertGreater(len(all_pins), 100)
+        with tempfile.TemporaryDirectory() as d:
+            saved = PinStore(d).save_all(pinned)
+            fresh = PinStore(d)
+            for fq, pin_id in all_pins.items():
+                self.assertEqual(saved[fq], pin_id, fq)
+                fresh.resolve(pin_id)
 
     def test_pinned_and_plain_equivalent(self):
         """Pin-wrapped and plain builds produce equivalent content."""

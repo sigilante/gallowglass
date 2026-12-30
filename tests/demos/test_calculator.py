@@ -16,7 +16,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, evaluate
+from dev.harness.plan import A
+from dev.harness.eval import bevaluate as evaluate
+import pytest
+
 
 SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..', 'demos', 'calculator.gls')
 MODULE = 'Calculator'

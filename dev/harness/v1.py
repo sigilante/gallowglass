@@ -1,21 +1,26 @@
 """PLAN v1 backend: run gallowglass codegen output on ``marduk.v1``.
 
-A probe for the PLAN v1 port.  The bootstrap still emits the Reaver-era
-PLAN (three opcodes, BPLAN named ops through the ``<66>`` gateway, law
-bodies read by Reaver's rules).  This module translates those values into
-PLAN v1 (Ben's ``plan.md``) and evaluates them with ``marduk.v1``, so the
-existing test suite can run against v1 without changing codegen:
+With ``GALLOWGLASS_BACKEND=v1``, ``dev.harness.eval`` makes the v1 codegen
+target the default (``bootstrap/target_v1.py``), so codegen spells PLAN v1
+(Ben's ``plan.md``) and this module reads its output into ``marduk.v1``
+values and evaluates them, so the tests that evaluate through
+``dev.harness.eval`` run against v1:
 
     PYTHONPATH=~/Code/marduk/packages/marduk GALLOWGLASS_BACKEND=v1 pytest tests/
+
+Modules marked ``reaver_only``, and ``tests/reaver/``, still compile and run
+Reaver under that command (``tests/conftest.py``).
 
 Results are translated back into the legacy ``P``/``L``/``A``/``N`` values
 the tests expect, fully evaluated.
 
-The translation is :class:`bootstrap.emit_v1.Lowerer` with the back
-end's linking policy (:func:`bootstrap.emit_v1.link_policy`), applied to
-each compiled dict that registers jets; see that module for the rules.
-Here it runs with a shared memo, so results translated back keep their
-identity, and top-level values are not normalised ahead of time.
+The reading is :class:`bootstrap.emit_v1.Reader` with the back end's
+linking policy (:func:`bootstrap.emit_v1.link_policy`), applied to each
+compiled dict that registers jets.  Here it runs with a shared memo, so
+results translated back keep their identity, and top-level values are not
+normalised ahead of time.  Values built by hand in tests are read by the
+same v1 rules; a hand-built Reaver multi-argument call or let reads
+differently.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ __all__ = ["bevaluate", "register_jets", "register_prelude_jets", "apply",
            "to_v1", "from_v1", "Untranslatable", "jet_collisions"]
 
 
-from bootstrap.emit_v1 import Lowerer, Untranslatable, link_policy  # noqa: E402
+from bootstrap.emit_v1 import Reader, Untranslatable, link_policy  # noqa: E402
 
 
 # id(legacy) -> (legacy, v1), shared by to_v1 and from_v1 so round trips
@@ -53,12 +58,12 @@ _PIN_IDS: set[int] = set()
 #: id(top-level law) -> name nat (link_policy: its FQ name).
 _FQ_NAME: dict[int, int] = {}
 
-_LOWER = Lowerer(names=_FQ_NAME, pinned=_PIN_IDS, memo=_TO)
+_READ = Reader(names=_FQ_NAME, pinned=_PIN_IDS, memo=_TO)
 
 
 def to_v1(v):
     """Translate a legacy value into a v1 value (lazily: apps become thunks)."""
-    return _LOWER.value(v)
+    return _READ.value(v)
 
 
 # ---------------------------------------------------------------------------
@@ -74,8 +79,8 @@ def from_v1(v, _depth: int = 0):
         out = P(from_v1(v.x))
     elif v.k == LAW:
         # The v1 body is kept as-is inside the legacy L (translating it
-        # back would need the inverse of Lowerer.body); such an L is only
-        # valid through the _TO round trip below, never lowered afresh.
+        # back would need the inverse of Reader.body); such an L is only
+        # valid through the _TO round trip below, never read afresh.
         out = L(deref(v.x), from_v1(v.y), v.z)
     elif v.k == CLO:
         out = from_v1(v.x)

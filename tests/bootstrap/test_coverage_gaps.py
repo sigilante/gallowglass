@@ -37,7 +37,9 @@ from bootstrap.parser import parse
 from bootstrap.scope import resolve, ScopeError
 from bootstrap.codegen import compile_program, CodegenError, encode_name
 from bootstrap.build import build_modules, BuildError
-from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app, evaluate, apply
+from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
+from dev.harness.eval import bevaluate as evaluate, apply
+
 
 
 # ---------------------------------------------------------------------------
@@ -755,7 +757,8 @@ class TestDeepRecursion:
     def test_evaluate_depth_guard_raises(self):
         """`evaluate()` raises `RecursionError` past `EVALUATE_DEPTH_LIMIT`
         rather than silently returning a partial value (AUDIT.md B1)."""
-        from dev.harness.plan import evaluate, EVALUATE_DEPTH_LIMIT, P, N
+        # The guard of the plain PLAN evaluator itself (dev.harness.plan).
+        from dev.harness.plan import EVALUATE_DEPTH_LIMIT, P, N, evaluate
         v = N(0)
         for _ in range(EVALUATE_DEPTH_LIMIT + 5):
             v = P(v)

@@ -282,7 +282,7 @@ class GallowglassEvaluator:
             render_fragment as gi_render_fragment,
             collect_pin_deps,
         )
-        from bootstrap.pin import compute_pin_id
+        from bootstrap.pin import pin_ids
         from bootstrap import ast as _ast
 
         # --- Prelude lookup: try static fragment file first ---------------
@@ -321,7 +321,7 @@ class GallowglassEvaluator:
                 return None
 
             fq = f'{self.module}.{decl.name}'
-            snippet_pins = {f: compute_pin_id(v) for f, v in compiled.items()}
+            snippet_pins = pin_ids(compiled, self.prelude.compiled)
             combined_pins = {**self.prelude.pin_ids, **snippet_pins}
             manifest = {'module': self.module, 'pins': combined_pins}
 

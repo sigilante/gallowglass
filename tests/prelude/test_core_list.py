@@ -17,8 +17,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, N, evaluate, apply, is_app
-from dev.harness.eval import bevaluate, register_prelude_jets
+from dev.harness.plan import A, N, is_app
+from dev.harness.eval import bevaluate, register_prelude_jets, evaluate_without_jets
 from dev.harness.eval import apply as _bapply
 
 CORE_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'prelude', 'src', 'Core')
@@ -105,7 +105,7 @@ class TestCoreListHarness(unittest.TestCase):
         eq_list = self.fn('inst_Eq_List_eq')
         nat_eq = self.nat_fn('inst_Eq_Nat_eq')
         nat_neq = self.nat_fn('inst_Eq_Nat_neq')
-        return evaluate(apply(apply(apply(apply(eq_list, nat_eq), nat_neq), x), y))
+        return bevaluate(_bapply(_bapply(_bapply(_bapply(eq_list, nat_eq), nat_neq), x), y))
 
     def test_eq_nil_nil(self):
         self.assertEqual(self._eq_list(mk_nil(), mk_nil()), 1)
@@ -211,7 +211,7 @@ class TestCoreListJets(unittest.TestCase):
         # Unjetted path: clear registry, evaluate via plain PLAN
         from dev.harness.bplan import _JET_REGISTRY
         _JET_REGISTRY.clear()
-        unjetted = evaluate(apply(apply(map_fn, idfn), xs))
+        unjetted = evaluate_without_jets(map_fn, idfn, xs)
         # Both should be the same Cons-structured list
         # Decode both to Python ints for comparison
         from dev.harness.eval import _list_to_pylist
@@ -336,7 +336,7 @@ class TestCoreListLengthAppendConcat(unittest.TestCase):
         register_prelude_jets(self.c)
         jetted = bevaluate(_bapply(self.fn('length'), xs))
         _JET_REGISTRY.clear()
-        unjetted = evaluate(apply(self.fn('length'), xs))
+        unjetted = evaluate_without_jets(self.fn('length'), xs)
         self.assertEqual(jetted, 5)
         self.assertEqual(unjetted, 5)
         register_prelude_jets(self.c)

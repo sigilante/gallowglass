@@ -7,6 +7,10 @@ emitting PLAN for now, don't sweat Sire yet").  Reference runtimes:
 
 ## The probe (`dev/harness/v1.py`)
 
+*(2026-12-23 state. Superseded by stage C of "Codegen emits v1 directly"
+below: codegen now spells v1 and the backend reads it, with no
+translation.)*
+
 A third harness backend.  It translates the bootstrap's Reaver-era PLAN
 values into v1 and evaluates them on `marduk.v1`, so existing tests run
 against v1 with no codegen change:
@@ -184,11 +188,176 @@ Open from the reviews, not done:
   `cg_quote_nat` in Compiler.gls) to emit v1 directly (Elf's preference;
   about 134 sites in codegen.py).
 
+## Codegen emits v1 directly (2026-12-24)
+
+Decision (Neal): change the body builders, not port the translator.
+`bootstrap/emit_v1.py`'s Reaver->v1 lowering becomes the test oracle, then
+goes. Stages:
+
+- **A (done):** `bootstrap/target.py`. Codegen spells law bodies through
+  the current target (`bapp`, `body_nat`, `bquote`, `blet`, the named-op
+  wrappers and Elim forms); `ReaverTarget` is the default. Checked
+  byte-identical: structural hashes of every `compile_program` result in
+  the suite (13,283 bindings, 334 tests) unchanged, and `emit_pla` text of
+  the prelude and `Compiler.gls` unchanged. Law bodies built at import
+  time (`_NULL_DISPATCH`, `_COMPOSE`, `_COMPOSE_OPEN`, `_FORWARD_K`, the
+  Core.Text primitives) are now built per target.
+- **B (done):** `bootstrap/target_v1.py`. `V1Target` spells v1 bodies (flat
+  calls, shared call arguments and let bindings, flat let tables, quoted
+  literals, v1 ops as marduk nodes); `read` turns its output into marduk
+  values by shape; `link` applies the same linking policy. Oracle: the same
+  seeds as `emit_v1.link` of the Reaver output, for the prelude (126
+  bindings) and `Compiler.gls` (722 translatable bindings; the same 5 use
+  RPLAN I/O on both sides), same root hash. `Compiler.gls` needs the
+  harness's Python jets for its compile-time computations (without them
+  `link` runs unary arithmetic for minutes); they serve both sides alike.
+  Mutating the memo rule or call flattening fails the oracle tests.
+- **B review fixes (2026-12-25, Smith and Elf):**
+  - Global values placed raw in a body (a one-byte text `(1 97)` read as a
+    memo of 97) now go through `const` (`bconst`).
+  - Effect handlers' resume substitution ran after spelling, in Reaver's
+    shape: now `target.subst`, which respells under v1.
+  - One `link` (`emit_v1.link_with`), so errors name the binding.
+  - Oracle cases added: handlers with resume in head, argument, passed,
+    let and `once` positions; text and tuple globals; top-level matches.
+    Each of these mutants now fails a test: `elim_top` z/m swap, the
+    `prim` arity check, `const` as identity, `subst` without flattening
+    or sharing, and one cache for both targets.
+  - Known, not changed: a raw global `""` (`(0 0)`) in a Reaver body reads
+    as a quote of 0, so it evaluates to 0, on Reaver and through the
+    Lowerer alike; under `V1Target` it is quoted.  The Reaver target
+    keeps `const` as the identity, for byte identity.
+- **C (in progress, 2026-12-25):** `bootstrap/v1_ops.py` holds `OPS`
+  and `Untranslatable`; `emit_v1` has the public `Reader`, `link` (v1
+  codegen output only; a Reaver gateway pin raises), silo and `.plan`
+  text; the `Lowerer` is `tests/bootstrap/v1_oracle.py`.
+  `GALLOWGLASS_BACKEND=v1` makes V1 the process default target
+  (`target.set_default`), and the harness reads with `Reader`.
+  - Default backend: full suite 1456 passed, 0 failed.
+  - Shadow set: 36 failures beyond the 12 stale-jet ones (#115), plus
+    `test_jupyter_kernel.py` failing at collection. Two causes, both tests
+    or tools assuming Reaver output:
+    - 30 tests run compiled code on the raw Reaver evaluator
+      (`dev.harness.plan.evaluate`) or hand-built Reaver laws
+      (`make_bplan_law`): `test_core_{option,pair,result,list}`,
+      `test_m11`. Before C they passed under `GALLOWGLASS_BACKEND=v1`
+      only because they never reached v1.
+    - PinIds: `bootstrap.pin.compute_pin_id` serialises a Reaver-era seed,
+      which cannot hold v1 op nodes (`test_pin_prelude`, and
+      `mcp_server.load_prelude` for the Jupyter kernel).
+  - **Part 2 (2026-12-29).** Decisions taken (Neal's question went
+    unanswered; the recommended options, easy to reverse):
+    - Under the v1 target a PinId is the seed.md SHA-256, hex.
+      `pin.pin_ids(compiled, context)` takes it after `emit_v1.link`, so it
+      agrees with the silo manifest (tested, including an MCP snippet
+      linked with the prelude); `build_manifest`, the MCP server and the
+      Jupyter kernel use it. `compute_pin_id` hashes the one value given,
+      as compiled; a non-pin gets the hash of its pin. The pin store
+      saves seed.md seeds and their subpins, and resolves to `marduk.v1`
+      pins. The Reaver path is unchanged, and `test_pin.py` and
+      `test_pin_store.py` (hand-built Reaver values) run under the Reaver
+      target on every backend.
+    - The Reaver-evaluator tests now go through the backend
+      (`bevaluate`/`apply`); `dev.harness.eval.prim_law` spells an op for
+      the current target, and `evaluate_without_jets` is the unjetted
+      reference (the plain PLAN evaluator on legacy/Marduk, as before;
+      v1 with jets off). They pass on all three backends.
+    - Global references in bodies all go through `bconst` (`P(law)` too),
+      so pinned and plain builds spell them alike.
+  - Shadow set: 413 passed, 12 failed — the same 12 stale-jet failures
+    as before C (#115), now on v1 codegen rather than the translator.
+  - The rest of the suite: 11 modules hand codegen output to Reaver-only
+    code (the raw Reaver evaluator, `emit_pla`, hand-built Reaver values)
+    and never used the backend: `test_codegen`, `test_coverage_gaps`,
+    `test_emit_pla`, `test_modules`, `test_programs`, `test_typeclasses`,
+    `compiler/test_lexer`, `demos/test_calculator`, `demos/test_prelude_use`,
+    `test_core_combinators`, `test_core_nat`. Before C they passed under
+    `GALLOWGLASS_BACKEND=v1` by running Reaver; now they say so:
+    `pytestmark = pytest.mark.reaver_only` (`tests/conftest.py`) compiles
+    them under the Reaver target. Porting them to the backend is open.
+    `tests/conftest.py` also imports `dev.harness.eval` once, so the v1
+    default target does not depend on import order (`test_emit_pla` alone
+    used to run under Reaver, in the full run under V1).
+  - Full suite, `GALLOWGLASS_BACKEND=v1`: 1447 passed, 12 failed, the same
+    12 as before C. Default backend: 1459 passed, 0 failed; every Reaver
+    `Compiler.compile` result identical to `port/plan-v1` (Smith's
+    recorder, tutorials on, Lesson06 deselected). Legacy backend: the
+    changed test files pass (161).
+  - Dwarf review of the v1 pin store (2026-12-29), fixed: a file is
+    checked against its name when read (a swapped or edited seed was
+    returned silently); a damaged file is rewritten by saving again, and
+    writes `fsync` before `os.replace`; subpins are written in postorder;
+    `resolve` uses an explicit stack (cold resolves of chains past ~20,000
+    pins hit the recursion limit); a store keeps the format of the target
+    current when it was made; `save_all` gives the manifest's (linked)
+    ids, where `save` hashes the value as given; `build_manifest` links in
+    the dict's own order, so aliases are named as in the silo. Tests:
+    `tests/sanity/test_pin_store_v1.py`; each fix reverted fails one.
+  - Open (Dwarf):
+    - Under v1, hashing links, and linking runs top-level computations: a
+      divergent one never returns and grows memory (`pin_ids`,
+      `compute_pin_id`, `save`). The MCP server and Jupyter kernel run
+      under v1 only in the test harness today; a step or time budget is
+      needed before they do in earnest.
+    - `link` sets marduk.v1's process-wide memoize flag and restores it;
+      concurrent `link` calls can leave it on.
+    - Saving each pin of a chain separately is quadratic (re-hashing);
+      saving the whole linked program is not.
+  - Smith review of stage C (2026-12-29, "qualified"), fixed:
+    - The shadow job deselects the 12 tests #115 fixes, so a new v1
+      failure turns it red (it was red already, so a 13th was invisible);
+      still `continue-on-error`. The `#` comment must stay outside the
+      folded `run:` scalar, where the shell would end the command at it.
+    - `test_manifest_all_pins_resolve` resolves every manifest id from a
+      store holding the build (it checked only that ids were hex).
+    - `test_m20_syntax` and `compiler/test_driver` evaluated v1 output on
+      the Reaver evaluator; they use `bevaluate` now.
+    - The MCP prelude cache is per target.
+    - Stale comments in `ci.yml` and `bootstrap/target.py`.
+  - Open (Smith):
+    - `reaver_only` keeps 335 tests off v1; with `evaluate`/`apply`
+      routed through the backend, 328 of them pass on v1. Port them and
+      narrow the marker to the few that need the Reaver form.
+      *(Done 2026-12-29: 10 of the 11 modules evaluate through the
+      backend and run v1 under `GALLOWGLASS_BACKEND=v1`; all 331 tests
+      pass on legacy, Marduk and v1. Still Reaver: `test_emit_pla`
+      (module), the legacy-seed round trips and the `(1 rhs body)` shape
+      test in `test_codegen` (compiled under the Reaver target at the
+      site), and the plain evaluator's depth-guard test. The shadow job
+      runs the 10 modules plus `test_m20_syntax` and `test_driver`: 767
+      passed, 12 deselected.)*
+    - The `Core.List` jet-parity tests compare unjetted with unjetted on
+      v1 (`dev/harness/v1.py` skips `Core.List.*` jets).
+    - `test_tutorials.py` evaluates but is not in the shadow list.
+    - No golden v1 hash or cross-process check in CI (two processes with
+      different `PYTHONHASHSEED` agreed, locally).
+  - Angel review of stage C (2026-12-29, "unsanctified" for b03903f),
+    fixed in docs and code:
+    - `emit_v1`: Reaver input is refused only in part (a gateway pin, or a
+      let table below the top, which now raises `Untranslatable` naming
+      the binding instead of a bare `ValueError`); other Reaver output can
+      be read wrongly. `link` runs the program; without jets it can raise
+      `PlanTooDeep` (not "time, not results").
+    - `bootstrap/pin.py`: the hash per target, non-pin values (naturals,
+      constructor values, partial applications) hashed as their pin, and
+      that v1 PinIds run the program. The MCP server reports v1 link
+      errors (`Untranslatable`, `PlanCrash`, `PlanDiverge`, `PlanTooDeep`)
+      as stage `link`. A divergent snippet still hangs it (open, above).
+    - `tests/reaver/` compiles for Reaver under every backend (it emits
+      Plan Assembler); `tests/conftest.py` says what runs on v1 and where.
+    - Stale wording in `dev/harness/v1.py`, `v1_oracle.py`, `emit_v1.py`
+      (`Lowerer`), `mcp_server.py` ("blake3 hex"), this file, and
+      `CLAUDE.md` (PinId hash and pin normalisation scoped by target; the
+      v1 test command).
+- **D:** the same in `Compiler.gls` (`cg_bapp`, `cg_quote_nat`, the let
+  and op builders), checked by the GLS emitter against the Python one.
+
 ## Not yet covered
 
 - Tests that call `dev.harness.plan`/`bplan` directly (most of
   `tests/bootstrap`, `tests/prelude/test_core_nat.py`, ...) do not go
-  through the backend switch and were not run on v1.
+  through the backend switch and were not run on v1. *(Stage C: they are
+  `reaver_only` and compile for Reaver under every backend; see below.)*
 - RPLAN (I/O) has no v1 translation; `Trace` returns its second argument.
 - `Equal` is not mapped (`nat_eq` returns Bool, `Equal` normalises any value).
 
@@ -199,3 +368,12 @@ Open from the reviews, not done:
 - 2026-12-24: planchez cross-check; `V1_PLANCHEZ_JETS` experiment.
 - 2026-12-24: lowering pass `bootstrap/emit_v1.py`; vendor marduk 0.3.0; v1 shadow CI job.
 - 2026-12-24: review fixes (sharing, pins, opcode pins, Law arity, root pin, .plan text, CI).
+- 2026-12-24: codegen targets: stage A (Reaver, byte-identical) and stage B (V1Target, seed-identical to the oracle).
+- 2026-12-25: stage B review fixes (const, subst, link_with, oracle cases).
+- 2026-12-25: stage C part 1 (Reader in emit_v1, Lowerer to tests, v1 default target in the harness).
+- 2026-12-29: stage C part 2 (v1 PinIds and pin store, backend-neutral prelude tests, reaver_only marker).
+- 2026-12-29: stage C review fixes (Dwarf, Smith, Angel): checked pin store, save_all, shadow job deselects the #115 tests, docs; default 1469 passed, v1 1457 passed + the 12 known.
+- 2026-12-29: reaver_only narrowed to test_emit_pla; 10 modules ported to the backend. Legacy backend, full suite: 2 failures in test_m12_effects (self-call through an effect), the same on master a6a7f48; CI does not run legacy.
+- 2026-12-29: stage D kill tests. On 9 G3-style fixtures, the trees from GLS compile_program, run under the Python harness, equal the trees from Python compile_program on both the marduk and v1 backends (~0.1–0.2 s each; the negative control is unequal). The same check on all of Compiler.gls did not finish in 50 min under the harness, so whole-compiler checks stay on Reaver for now. Ruled out a CEnv dialect flag: 23 of the 39 GLS functions that build bodies have no CEnv in scope.
+- 2026-12-29: #115 merged into master; master merged into `port/plan-v1` and `port/v1-body-builders`. The shadow job's 12 deselects are gone; #115's Plan Assembler emitter tests compile their inputs under the Reaver target (`_compile_for_plan_asm`), since the emitters print Reaver's PLAN only. Full suite 1474 passed on Marduk and on v1; shadow command 784 passed.
+- 2026-12-30: the `plan-v1-shadow` job is gating (`continue-on-error` removed; job id kept, display name now "PLAN v1 (marduk.v1)"). It ran green locally with nothing deselected: 784 passed.

@@ -10,10 +10,22 @@ import sys
 import tempfile
 import unittest
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from dev.harness.pin_store import PinStore, PinStoreError
 from dev.harness.plan import N, L, A
+from bootstrap import target
+
+
+@pytest.fixture(autouse=True)
+def _reaver_target():
+    """These tests build Reaver-form values by hand and check the Reaver
+    seed format, so they run under the Reaver target whatever the
+    backend."""
+    with target.using(target.REAVER):
+        yield
 
 
 class TestPinStore(unittest.TestCase):

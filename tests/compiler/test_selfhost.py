@@ -247,6 +247,16 @@ def run_path_b(bc, compiled):
     return gls_bytes_decode(result)
 
 
+def _compile_for_plan_asm(resolved, module):
+    """compile_program under the Reaver target: these inputs feed the Plan
+    Assembler emitters (GLS emit_program and bootstrap.emit_pla), which print
+    Reaver's PLAN only, whatever GALLOWGLASS_BACKEND selects."""
+    from bootstrap import target as _target
+    from bootstrap.codegen import compile_program
+    with _target.using(_target.REAVER):
+        return compile_program(resolved, module)
+
+
 def _python_reference(compiled):
     """What run_path_b should produce: bootstrap.emit_pla's format, one
     (#bind Sym expr) per binding in source order after the @boot line,
@@ -485,7 +495,7 @@ class TestSelfhostEmitProgram(unittest.TestCase):
         from bootstrap.codegen import compile_program
         prog = parse(lex(_CURATED_GLS, '<curated>'), '<curated>')
         resolved, _ = resolve(prog, _CURATED_MODULE, {}, '<curated>')
-        cls.compiled = compile_program(resolved, _CURATED_MODULE)
+        cls.compiled = _compile_for_plan_asm(resolved, _CURATED_MODULE)
         cls.bc = compile_module_bplan()
         cls.output = run_path_b(cls.bc, cls.compiled)
 
@@ -561,7 +571,7 @@ class TestSelfhostEmitProgram(unittest.TestCase):
         src = 'let answer : Nat = 42\nlet double : Nat\n  = answer\n'
         prog = parse(lex(src, '<snippet>'), '<snippet>')
         resolved, _ = resolve(prog, 'Test', {}, '<snippet>')
-        snippet_compiled = compile_program(resolved, 'Test')
+        snippet_compiled = _compile_for_plan_asm(resolved, 'Test')
 
         bc = self.bc
         output = run_path_b(bc, snippet_compiled)
@@ -605,22 +615,24 @@ let tree_tag : Tree → Nat
 """
 _MIXED_MODULE = 'Test'
 
-# Module-level cache for the mixed-arity compiled dict.
-_MIXED_COMPILED = None
+# Module-level cache for the mixed-arity compiled dicts, by purpose.
+_MIXED_COMPILED: dict = {}
 
 
-def compile_mixed():
-    global _MIXED_COMPILED
-    if _MIXED_COMPILED is not None:
-        return _MIXED_COMPILED
-    from bootstrap.lexer import lex
-    from bootstrap.parser import parse
-    from bootstrap.scope import resolve
-    from bootstrap.codegen import compile_program
-    prog = parse(lex(_MIXED_GLS, '<mixed>'), '<mixed>')
-    resolved, _ = resolve(prog, _MIXED_MODULE, {}, '<mixed>')
-    _MIXED_COMPILED = compile_program(resolved, _MIXED_MODULE)
-    return _MIXED_COMPILED
+def compile_mixed(for_plan_asm: bool = False):
+    """The mixed-arity module, compiled for the current target (to evaluate),
+    or for Reaver (``for_plan_asm``, to emit Plan Assembler)."""
+    if for_plan_asm not in _MIXED_COMPILED:
+        from bootstrap.lexer import lex
+        from bootstrap.parser import parse
+        from bootstrap.scope import resolve
+        from bootstrap.codegen import compile_program
+        prog = parse(lex(_MIXED_GLS, '<mixed>'), '<mixed>')
+        resolved, _ = resolve(prog, _MIXED_MODULE, {}, '<mixed>')
+        _MIXED_COMPILED[for_plan_asm] = (
+            _compile_for_plan_asm(resolved, _MIXED_MODULE) if for_plan_asm
+            else compile_program(resolved, _MIXED_MODULE))
+    return _MIXED_COMPILED[for_plan_asm]
 
 
 class TestMixedArityBehavioral(unittest.TestCase):
@@ -699,7 +711,7 @@ class TestMixedArityEmit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.compiled = compile_mixed()
+        cls.compiled = compile_mixed(for_plan_asm=True)
         cls.bc = compile_module_bplan()
         cls.output = run_path_b(cls.bc, cls.compiled)
 
@@ -797,7 +809,7 @@ class TestSelfhostGolden(unittest.TestCase):
         from bootstrap.codegen import compile_program
         prog = parse(lex(src, '<golden>'), '<golden>')
         resolved, _ = resolve(prog, module, {}, '<golden>')
-        return compile_program(resolved, module)
+        return _compile_for_plan_asm(resolved, module)
 
     def _check_golden(self, label, src, module):
         compiled = self._compile(src, module)

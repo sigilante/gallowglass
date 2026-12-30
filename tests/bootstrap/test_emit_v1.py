@@ -1,4 +1,4 @@
-"""bootstrap.emit_v1: lowering to PLAN v1, seeds and .plan text.
+"""bootstrap.emit_v1: reading v1 codegen output, linking, seeds and .plan text.
 
 Needs marduk-plan 0.3.0 or later (``marduk.v1``); CI installs it from
 ``vendor/marduk`` at the revision in ``vendor.lock``.
@@ -13,10 +13,13 @@ from bootstrap.parser import parse
 from bootstrap.scope import resolve
 from bootstrap.codegen import compile_program
 from bootstrap import emit_v1
-from bootstrap.emit_v1 import Lowerer, Untranslatable, link, build_silo, plan_text
+from bootstrap import target
+from bootstrap.emit_v1 import Reader, Untranslatable, link, build_silo, plan_text
+from bootstrap.target_v1 import V1
 from dev.harness.plan import P, L, A, N
 from marduk.v1 import core, notation
 from marduk.v1.core import PIN, LAW
+from marduk.v1.seed import seed as seed_of
 
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 50_000))
 
@@ -28,7 +31,8 @@ def _nm(s):
 def _compile(src, module='Test'):
     prog = parse(lex(src, '<test>'), '<test>')
     resolved, _ = resolve(prog, module, {}, '<test>')
-    return compile_program(resolved, module)
+    with target.using(V1):
+        return compile_program(resolved, module)
 
 
 def _show(x):
@@ -38,11 +42,24 @@ def _show(x):
 _PRELUDE = None
 
 
+def _build_prelude():
+    """The core prelude compiled afresh under V1 (not the cached build in
+    tests/prelude, which registers jets on the active harness backend)."""
+    import os
+    import tests.prelude.test_full_prelude as T
+    from bootstrap.build import build_modules
+    sources = []
+    for mod in T.MODULES:
+        with open(os.path.join(T.CORE_DIR, mod.split('.')[-1] + '.gls')) as f:
+            sources.append((mod, f.read()))
+    with target.using(V1):
+        return build_modules(sources)
+
+
 def _prelude():
     global _PRELUDE
     if _PRELUDE is None:
-        import tests.prelude.test_full_prelude as T
-        compiled = T._build_full_prelude()
+        compiled = _build_prelude()
         _PRELUDE = compiled, link(compiled)
     return _PRELUDE
 
@@ -51,66 +68,33 @@ def _apply(f, *xs):
     return core.norm(core._thunks(f, list(xs)))
 
 
-class TestBodies(unittest.TestCase):
-    """The body rules (module docstring), on hand-built legacy bodies."""
+class TestReader(unittest.TestCase):
+    """Reading v1 body syntax (module docstring)."""
 
-    def test_variable(self):
-        self.assertEqual(_show(Lowerer().body(1, 2)), '1')
-
-    def test_natural_above_depth_is_quoted(self):
-        self.assertEqual(_show(Lowerer().body(5, 2)), '[5]')
+    def test_variable_and_quoted_natural(self):
+        self.assertEqual(_show(Reader().body(1, 2)), '1')
+        self.assertEqual(_show(Reader().body(5, 2)), '[5]')
 
     def test_bare_pin_is_quoted_not_a_selector(self):
-        # A bare pin as a whole v1 body is a selector; a legacy bare pin is
-        # a constant, so it must come out quoted.
-        self.assertEqual(_show(Lowerer().body(P(7), 1)), '[#7]')
-
-    def test_bare_law_is_quoted(self):
-        b = Lowerer().body(L(1, _nm('f'), 1), 1)
-        self.assertEqual(_show(b), '[{1 "f" 1}]')
-
-    def test_call_chain_flattened(self):
-        # (0 (0 f x) y) with f, x, y variables 1, 2, 3
-        b = A(A(0, A(A(0, 1), 2)), 3)
-        self.assertEqual(_show(Lowerer().body(b, 3)), '[1 2 3]')
-
-    def test_let_chain_becomes_one_table(self):
-        # (1 v (1 w r)): two lets, then the result, variable 4
-        b = A(A(1, 2), A(A(1, 3), 4))
-        self.assertEqual(_show(Lowerer().body(b, 2)), '1[2 3 4]')
-
-    def test_let_binding_call_is_by_need(self):
-        # (1 (0 f x) r): a call bound by a let is shared, as in Reaver
-        b = A(A(1, A(A(0, 1), 1)), 2)
-        self.assertEqual(_show(Lowerer().body(b, 1)), '1[1[[1 1]] 2]')
-
-    def test_call_argument_call_is_by_need(self):
-        # (0 f (0 g x)): an argument that is a call is shared
-        b = A(A(0, 1), A(A(0, 1), 1))
-        self.assertEqual(_show(Lowerer().body(b, 1)), '[1 1[[1 1]]]')
-
-    def test_atomic_arguments_are_not_memoised(self):
-        b = A(A(0, 1), A(0, 7))
-        self.assertEqual(_show(Lowerer().body(b, 1)), '[1 [7]]')
+        self.assertEqual(_show(Reader().body(P(7), 1)), '[#7]')
 
     def test_pinned_naturals_are_data(self):
-        # P(0..2) were opcode pins once; codegen no longer emits them, and a
-        # pin-wrapped nullary constructor is P(0), so they are data.
-        lo = Lowerer()
-        self.assertEqual(_show(lo.value(P(0))), '#0')
-        self.assertEqual(_show(lo.value(P(2))), '#2')
+        self.assertEqual(_show(Reader().value(P(0))), '#0')
+        self.assertEqual(_show(Reader().value(P(2))), '#2')
 
-    def test_bplan_law_has_reavers_arity(self):
-        # Plan.hs: op 66 ["Law", a, m, b] = L (nat a + 1) m b
-        call = A(P(66), A(A(A(_nm('Law'), 1), _nm('f')), 1))
-        law = core.deref(core.norm(Lowerer().value(call)))
-        self.assertEqual(law.k, LAW)
-        self.assertEqual(law.x, 2)
-
-    def test_rplan_call_is_untranslatable(self):
-        b = A(A(0, A(0, P(82))), A(0, 5))
-        with self.assertRaises(Untranslatable):
-            Lowerer().body(b, 1)
+    def test_reaver_output_is_refused(self):
+        # A Reaver-compiled program calls its ops through the <66> gateway.
+        # (One that calls no op, and has no multi-argument call or let,
+        # is spelled the same in both dialects.)
+        import os
+        import tests.prelude.test_full_prelude as T
+        from bootstrap.build import build_modules
+        with open(os.path.join(T.CORE_DIR, 'Nat.gls')) as f:
+            src = f.read()
+        with target.using(target.REAVER):
+            compiled = build_modules([('Core.Nat', src)])
+        with self.assertRaisesRegex(Untranslatable, 'compile under target_v1.V1'):
+            link(compiled)
 
 
 class TestSnippet(unittest.TestCase):
@@ -152,6 +136,55 @@ class TestSnippet(unittest.TestCase):
         self.assertEqual(low['Test.main'], 42)
 
 
+class TestPinIds(unittest.TestCase):
+    """bootstrap.pin under the v1 target: seed.md hashes."""
+
+    def test_pin_ids_match_the_silo_manifest(self):
+        from bootstrap import pin
+        compiled, low = _prelude()
+        with target.using(V1):
+            ids = pin.pin_ids(compiled)
+        manifest = build_silo(low).manifest
+        for fq, h in manifest.items():
+            self.assertEqual(ids[fq], h.hex(), fq)
+        self.assertEqual(set(ids), set(compiled))
+
+    def test_snippet_pin_ids_use_the_context(self):
+        # The MCP server's snippet path: a snippet law refers to a prelude
+        # law; linked with the prelude, the PinId is the one the whole
+        # program's silo gives it.
+        from bootstrap import mcp_server
+        with target.using(V1):
+            pre = mcp_server.load_prelude()
+            snip = mcp_server._compile_snippet(
+                'let twice : Nat → Nat = λ n → Core.Nat.add n n', 'Test', pre)
+            whole = build_silo(link({**pre.compiled, **snip.compiled})).manifest
+        self.assertEqual(snip.pin_ids['Test.twice'], whole['Test.twice'].hex())
+        for fq in ('Core.Nat.add', 'Core.List.map'):
+            self.assertEqual(pre.pin_ids[fq], whole[fq].hex(), fq)
+
+    def test_mcp_reports_link_errors(self):
+        # Under v1 a snippet's PinIds link it; RPLAN I/O has no v1 form,
+        # and the server reports that as the user's error.
+        from bootstrap import mcp_server
+        src = ('external mod Reaver.RPLAN {\n  output : Nat → Nat\n}\n'
+               'let say : Nat → Nat = λ x → Reaver.RPLAN.output x')
+        with target.using(V1):
+            r = mcp_server.tool_compile_snippet({'source': src, 'module': 'Test'})
+        self.assertIn('error', r, r)
+        self.assertEqual(r['error']['stage'], 'link')
+        self.assertIn('Reaver.RPLAN.output', r['error']['message'])
+
+    def test_compute_pin_id_is_the_seed_hash(self):
+        from bootstrap import pin
+        with target.using(V1):
+            a = pin.compute_pin_id(L(1, _nm('f'), 1))
+            b = pin.compute_pin_id(P(L(1, _nm('f'), 1)))
+        want = hashlib.sha256(seed_of(core.pin(core.law(1, _nm('f'), 1)))).hexdigest()
+        self.assertEqual(a, want)
+        self.assertEqual(b, want)     # a non-pin gets the hash of its pin
+
+
 class TestPrelude(unittest.TestCase):
 
     def test_every_value_is_normal(self):
@@ -175,9 +208,10 @@ class TestPrelude(unittest.TestCase):
                     self.assertIn(x.y, fqs)
 
     def test_lowering_is_deterministic(self):
-        import tests.prelude.test_full_prelude as T
         compiled, low = _prelude()
-        again = link(T._build_full_prelude())
+        again_c = _build_prelude()
+        self.assertIsNot(again_c, compiled)
+        again = link(again_c)
         self.assertEqual(build_silo(low).manifest, build_silo(again).manifest)
 
     def test_no_pin_directly_holds_a_pin(self):

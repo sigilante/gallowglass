@@ -53,8 +53,9 @@ Tools (decisions per the planning conversation):
         an int, the fragment is truncated to fit (cheapest cut first:
         deepest ``@![pin#...]`` lines, then a body marker).
 
-Module-level state: ``_PRELUDE`` is a lazily-built ``PreludeSnapshot``
-cached for the process lifetime. Subsequent calls reuse it. Re-importing
+Module-level state: ``_PRELUDES`` holds a lazily-built ``PreludeSnapshot``
+per codegen target, cached for the process lifetime. Subsequent calls reuse
+it. Re-importing
 or restarting the server rebuilds it.
 
 No Reaver dependency — this server stops at Glass IR + pin hashes; it does
@@ -83,7 +84,7 @@ from bootstrap.glass_ir import (
     render_module, render_fragment as gi_render_fragment,
     collect_pin_deps,
 )
-from bootstrap.pin import compute_pin_id
+from bootstrap.pin import pin_ids as _pin_ids
 from dev.harness.plan import P
 from bootstrap.ide import type_at_position
 from bootstrap.build import PRELUDE_MODULES, BuildError
@@ -107,7 +108,7 @@ class PreludeSnapshot:
     """
     module_envs: dict[str, Env]
     compiled: dict[str, Any]              # fq -> pin-wrapped PVal
-    pin_ids: dict[str, str]               # fq -> blake3 hex
+    pin_ids: dict[str, str]               # fq -> PinId hex (bootstrap.pin)
     type_env: dict                        # fq -> Scheme
     type_constructors: dict               # type_fq -> [(con_fq, arity)]
     class_methods: dict
@@ -117,7 +118,8 @@ class PreludeSnapshot:
     manifest: dict                        # for collect_pin_deps lookups
 
 
-_PRELUDE: PreludeSnapshot | None = None
+#: One lazily-built prelude per codegen target name.
+_PRELUDES: dict[str, PreludeSnapshot] = {}
 
 
 def _typecheck_capture(
@@ -204,7 +206,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         class_constraints.update(compiler._class_constraints)
         con_info.update(compiler.con_info)
 
-    pin_ids = {fq: compute_pin_id(v) for fq, v in all_compiled.items()}
+    pin_ids = _pin_ids(all_compiled)
     manifest = {'module': 'Core', 'pins': pin_ids}
 
     return PreludeSnapshot(
@@ -222,11 +224,14 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
 
 
 def get_prelude() -> PreludeSnapshot:
-    """Lazy-init the cached prelude. Subsequent calls reuse the snapshot."""
-    global _PRELUDE
-    if _PRELUDE is None:
-        _PRELUDE = load_prelude()
-    return _PRELUDE
+    """Lazy-init the cached prelude. Subsequent calls reuse the snapshot,
+    one per codegen target (``bootstrap.target``), since compiled values
+    and PinIds depend on it."""
+    from bootstrap import target
+    key = target.current().name
+    if key not in _PRELUDES:
+        _PRELUDES[key] = load_prelude()
+    return _PRELUDES[key]
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +280,7 @@ def _compile_snippet(
     )
     snippet_compiled_raw = compiler.compile(resolved)
     snippet_compiled = {k: P(v) for k, v in snippet_compiled_raw.items()}
-    snippet_pins = {fq: compute_pin_id(v) for fq, v in snippet_compiled.items()}
+    snippet_pins = _pin_ids(snippet_compiled, prelude.compiled)
 
     combined_pins = dict(prelude.pin_ids)
     combined_pins.update(snippet_pins)
@@ -335,6 +340,23 @@ def _run_safely(fn, *args, **kwargs) -> dict:
         return fn(*args, **kwargs)
     except (ParseError, ScopeError, TypecheckError, CodegenError, BuildError) as e:
         return _error_envelope(_stage_for(e), e)
+    except Exception as e:
+        # Under the PLAN v1 target, PinIds link the snippet, which runs its
+        # top-level computations (bootstrap.pin): a program the v1 target
+        # cannot express, or one that crashes or recurses too deep there,
+        # is the user's error, not the server's.
+        if _is_v1_link_error(e):
+            return _error_envelope('link', e)
+        raise
+
+
+def _is_v1_link_error(e: Exception) -> bool:
+    from bootstrap import target
+    if target.current().name != 'v1':
+        return False
+    from bootstrap.v1_ops import Untranslatable
+    from marduk.v1.core import PlanCrash, PlanDiverge, PlanTooDeep
+    return isinstance(e, (Untranslatable, PlanCrash, PlanDiverge, PlanTooDeep))
 
 
 # ---------------------------------------------------------------------------

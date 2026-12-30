@@ -11,6 +11,8 @@ is too slow for the Python harness at realistic input sizes).
 import os
 import sys
 import unittest
+import pytest
+
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
@@ -119,7 +121,8 @@ class TestByteClassifierEval(unittest.TestCase):
         return self.compiled[f'Compiler.{name}']
 
     def _eval(self, val, *args):
-        from dev.harness.plan import A, evaluate
+        from dev.harness.plan import A
+        from dev.harness.eval import bevaluate as evaluate
         import sys
         old = sys.getrecursionlimit()
         sys.setrecursionlimit(max(old, 10000))

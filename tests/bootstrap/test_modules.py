@@ -24,7 +24,9 @@ import pytest
 
 from bootstrap.build import build_modules, BuildError
 from bootstrap.scope import ScopeError
-from dev.harness.plan import N, A, apply, evaluate, is_nat, is_app
+from dev.harness.plan import N, A, is_nat, is_app
+from dev.harness.eval import apply, bevaluate as evaluate
+
 
 
 # ---------------------------------------------------------------------------

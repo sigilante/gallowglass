@@ -35,7 +35,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from dev.harness.plan import A, evaluate
+from dev.harness.plan import A
+from dev.harness.eval import bevaluate as evaluate
 
 MODULE = 'Compiler'
 SRC_PATH = os.path.join(os.path.dirname(__file__), '..', '..',
