@@ -577,6 +577,32 @@ so future sessions can pick up where the current one stopped.)
       helper jets in `bplan.py` still shadow their GLS definitions, the
       same class of gap at helper level. (PR: fix/stale-emit-jet)
 
+- [ ] **D14. Gaps left by dictionaries chosen by type (#133).** The
+      bootstrap now takes every dictionary from the type checker's
+      evidence (DECISIONS.md §"Dictionaries chosen by type"). Still open:
+      (a) the self-hosting compiler (`cg_compile_constrained_app`,
+      `Compiler.gls`) has no type checker and chooses every constraint's
+      instance from the first argument, so it would miscompile the
+      multi-variable cases the bootstrap compiles; no self-host fixture
+      uses them. (b) Instance contexts over more than one type variable
+      are refused, and `Eq Result` / `Show Pair` are used only where
+      their type arguments are one type. (c) Constrained mutual recursion
+      is refused (`_compile_mutual_scc` never passed dictionaries).
+      (d) Constrained code in a module with any type error is a codegen
+      error (it was compiled by guess before); the error quotes the type
+      error.
+
+- [ ] **D15. The notebook kernel and MCP server pin nullary
+      constructors.** `load_prelude` (`bootstrap/mcp_server.py`) and
+      `build_modules(pin_wrap=True)` wrap every prelude value in a pin,
+      nullary constructors included, and pass the pinned values on as
+      `pre_compiled`, so downstream code matches on `<0>` instead of `0`:
+      in the kernel `match Nil { | Nil → 7 | Cons _ _ → 8 }` gives 0 and
+      `eq (Cons 1 Nil) (Cons 1 Nil)` gives `False`. Predates #133 (the
+      kernel's `ff Nil` gave 0 at 17a0816), but #133 made the `eq` call,
+      a codegen error before, compile to the wrong answer. Builds through
+      `bootstrap.build` without `pin_wrap` are not affected.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,

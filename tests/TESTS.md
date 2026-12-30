@@ -28,6 +28,7 @@ lifting, etc.
 - `tests/bootstrap/test_*.py` — lexer, parser, scope, typecheck, codegen (462 tests)
 - `tests/bootstrap/test_programs.py` — integration battery: Fibonacci (self-recursive + fix), Ackermann, Sudan, even/odd (20 tests)
 - `tests/bootstrap/test_typeclasses.py` — typeclass: DeclClass/DeclInst compilation, constrained let arity, call-site dict insertion, multi-method, prelude Eq/Ord/Add instance evaluation (27 tests)
+- `tests/bootstrap/test_dict_resolution.py` — dictionaries chosen by type (#133): several constraints on one class or variable, dictionaries passed on, constrained instances' contexts, recursion, lifted lambdas, cross-module and same-named types, and the cases refused
 - `tests/bootstrap/test_data_csv.py` — Data.Csv effect handler integration (9 tests)
 - `tests/bootstrap/test_modules.py` — multi-module build, cross-module instances (18 tests)
 

@@ -729,9 +729,8 @@ def test_prelude_bool_eq_false_false():
 
 
 # ---------------------------------------------------------------------------
-# Type-inferred dict insertion: cases the surface heuristic alone cannot
-# resolve. The compiler now consults `expr_types` (populated by
-# typecheck_with_types) before falling back to the heuristic.
+# Type-inferred dict insertion: cases a surface heuristic could not
+# resolve.  Dictionaries come from the type checker's evidence (#133).
 # ---------------------------------------------------------------------------
 
 def _typed_pipeline(src: str, module: str = 'Test') -> dict:

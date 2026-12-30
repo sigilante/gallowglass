@@ -222,6 +222,7 @@ def build_modules(
                 prior_type_constructors=accumulated_type_constructors,
                 prior_method_class=accumulated_method_class,
                 prior_class_supers=accumulated_class_supers,
+                type_constructors_out=accumulated_type_constructors,
             )
             accumulated_type_env = new_type_env
             accumulated_method_class.update(evidence.method_class)

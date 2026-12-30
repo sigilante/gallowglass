@@ -113,8 +113,11 @@ syntax (spec/06-surface-syntax.md).
 > Dictionaries are chosen from the type checker's evidence (M11.7, #133), so
 > constrained code must type-check: in a module with a type error it is a
 > codegen error that quotes the type error.  Each constraint names one type
-> variable, and an instance context constrains only one (DECISIONS.md
-> §"Dictionaries chosen by type").
+> variable, an instance context constrains only one, and constrained
+> functions cannot be mutually recursive yet (DECISIONS.md §"Dictionaries
+> chosen by type", AUDIT.md D14).  `compile_program` / `Compiler.compile`
+> handed such a program without evidence type-checks it itself, as one
+> module with no upstream types.
 
 ### 2.3 Effect Handling
 

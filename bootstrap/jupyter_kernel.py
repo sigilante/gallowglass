@@ -389,10 +389,9 @@ class GallowglassEvaluator:
         the signal to fall back to program mode. Other pipeline errors
         raise ``_CellError`` with a structured envelope.
 
-        Pipeline includes typechecking so class-method calls (``show``,
-        ``eq``, ``compare``, …) get their dictionary args inserted at
-        codegen time. Without the typecheck, ``show 42`` would surface
-        as a codegen ``unbound variable`` error.
+        Pipeline includes typechecking, whose evidence tells codegen
+        which dictionary each class-method call (``show``, ``eq``, …)
+        and constrained call takes.
         """
         filename = f'<cell {cell_name}>'
         try:
@@ -592,10 +591,9 @@ class GallowglassEvaluator:
           type-driven value renderer to look up constructor schemes
           and substitute field types from a constructor's
           instantiation.
-        * ``expr_types`` (``id(expr)`` → MonoType) — used by codegen
-          to insert dictionary arguments at constrained call sites;
-          without it, class-method calls surface as ``unbound
-          variable`` codegen errors.
+        * ``expr_types`` (``id(expr)`` → MonoType) — the type of every
+          subexpression.  The dictionary evidence codegen needs is kept
+          on ``self._evidence``.
 
         Both maps include the prelude priors merged in, so the
         renderer can resolve types defined in any ``Core.*`` module.

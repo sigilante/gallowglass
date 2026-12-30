@@ -148,6 +148,8 @@ to constrained function arities.
 
 ### ✅ M11.3 — Codegen: constrained DeclLet and call-site dict insertion
 
+*(Its heuristic instance choice is superseded by M11.7.)*
+
 `_compile_constrained_let` adds one leading dict parameter per method per constraint.
 Inside constrained function bodies, class method vars map to de Bruijn dict params.
 
@@ -180,7 +182,7 @@ keyword nats, `lex_classify_ident` keyword dispatch, `parse_class_decl`/`parse_i
 predicates (wildcard-arm-drop bug: now use exhaustive 5-arm matches). 20 new tests in
 `tests/compiler/test_m11.py`. 734 tests passing.
 
-**M11.6 — Type-inferred dict insertion at call sites:** ✅
+**M11.6 — Type-inferred dict insertion at call sites:** ✅ *(superseded by M11.7)*
 `Compiler` now accepts an `expr_types: dict[id(expr) → Type]` map populated
 by `typecheck_with_types`. `_infer_type_key` consults it before falling back
 to the surface-syntax heuristic, with `_type_to_instance_key` walking
@@ -206,10 +208,10 @@ its type.  Codegen resolves each to a dictionary parameter keyed (class,
 type variable) or to an instance applied to its context's dictionaries;
 `_infer_type_key` and the no-typecheck fallback are gone, and constrained
 code without evidence is a located `CodegenError`.  PLAN and PinIds of the
-prelude, the G3 fixtures and the self-host seed are unchanged.  Open:
-instance contexts over two type variables (`(Eq a, Eq b) => Eq (Result a
-b)`), and the self-host compiler, which has no type checker and keeps the
-first-argument rule (DECISIONS.md §"Dictionaries chosen by type").
+prelude, the G3 fixtures and the self-host seed are unchanged.  Open (AUDIT.md D14): instance contexts over two type variables
+(`(Eq a, Eq b) => Eq (Result a b)`), constrained mutual recursion, and the
+self-host compiler, which has no type checker and keeps the first-argument
+rule (DECISIONS.md §"Dictionaries chosen by type").
 
 **Unblocked by M11:** `Show`, `Eq`, `Ord`, `Add`, `Serialize` instances. The
 standard prelude becomes expressible without explicit dictionary passing.

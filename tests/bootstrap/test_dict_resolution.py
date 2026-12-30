@@ -324,3 +324,123 @@ let tt : Bool = same (Ok 1) (Err "x")
 '''
     with pytest.raises(CodegenError, match='assumes its type arguments are one type'):
         build(src, prelude=True)
+
+
+def test_compile_program_alone_resolves_a_bare_method_call():
+    # No constrained let in the module: compile_program still type-checks
+    # it, because it declares a class (the path CLAUDE.md shows).
+    from bootstrap.lexer import lex
+    from bootstrap.parser import parse
+    from bootstrap.scope import resolve
+    from bootstrap.codegen import compile_program
+    src = CLASSES + '''\
+let tt : Nat = size On
+'''
+    resolved, _ = resolve(parse(lex(src, '<t>'), '<t>'), 'Test', {}, '<t>')
+    assert evaluate(compile_program(resolved, 'Test')['Test.tt']) == 2
+
+
+def test_a_default_that_does_not_check_quotes_its_type_error():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+class Q a {
+  base : a → Nat
+  extra : a → Nat
+    = λ x → measure On On
+}
+instance Q Nat {
+  base = λ x → x
+}
+'''
+    with pytest.raises(CodegenError, match='for the default of Test.extra: .*type error'):
+        build(src)
+
+
+# ---------------------------------------------------------------------------
+# Cases a review found (Gnome)
+# ---------------------------------------------------------------------------
+
+BOX = CLASSES + 'type Box a = | MkBox a\n'
+
+
+def test_method_at_a_fixed_type_inside_a_constrained_instance():
+    # `size 0` is Size Nat, not the instance's `Size a` context.
+    src = BOX + '''\
+instance Size a => Size Box {
+  size = λ bx → size 0
+}
+let tt : Nat = size (MkBox On)
+'''
+    assert value(src, 'tt') == 1
+
+
+def test_same_named_types_in_two_modules_take_their_own_instances():
+    lib = CLASSES + '''\
+type Tee = | Ta
+instance Size Tee {
+  size = λ t → 5
+}
+let mk : Tee = Ta
+'''
+    user = '''\
+use Lib unqualified { Size, size, Tee, mk }
+type Tee = | Ub
+instance Size Tee {
+  size = λ t → 6
+}
+let t1 : Nat = size mk
+let t2 : Nat = size Ub
+'''
+    corpus = build_corpus([('Lib', lib), ('Test', user)])
+    assert evaluate(corpus[-1].compiled['Test.t1']) == 5
+    assert evaluate(corpus[-1].compiled['Test.t2']) == 6
+
+
+@pytest.mark.parametrize('arms', ['| Aa → 0 | Bb → 0 | Cc n → size xx',
+                                  '| Aa → 0 | _ → size xx'])
+def test_dictionary_used_in_a_field_or_wildcard_arm(arms):
+    src = CLASSES + f'''\
+type TT = | Aa | Bb | Cc Nat
+let go : ∀ a. Size a => a → TT → Nat = λ xx tq → match tq {{ {arms} }}
+let tt : Nat = go On (Cc 3)
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_code_matching_on_an_imported_type():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Option unqualified { Option, Some, None }
+let is : ∀ a. Eq a => a → Option a → Nat = λ x o → match o { | None → 0 | Some v → 1 }
+let tt : Nat = is 3 (Some 3)
+'''
+    assert value(src, 'tt', prelude=True) == 1
+
+
+def test_dictionary_passed_on_from_a_lifted_lambda():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let apf : (Nat → Nat) → Nat = λ f → f 0
+let go : ∀ a. Size a => a → Nat = λ x → apf (λ n → measure x)
+let tt : Nat = go On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_recursive_constrained_function_passes_its_dictionary():
+    src = CLASSES + '''\
+let go : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → go k x }
+let tt : Nat = go 3 On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_mutual_recursion_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let ev : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → od k x }
+let od : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → 0 | k → ev k x }
+'''
+    with pytest.raises(CodegenError, match='constrained mutual recursion is not supported'):
+        build(src)

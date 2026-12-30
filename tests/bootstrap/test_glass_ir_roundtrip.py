@@ -684,6 +684,9 @@ let t2 : Nat = outer On 0
 let t3 : Nat = w2 0 On
 let t4 : Nat = size On
 let t5 : Nat = at_on measure
+let apf : (Nat → Nat) → Nat = λ f → f 0
+let via_lambda : ∀ a. Size a => a → Nat = λ x → apf (λ n → measure x)
+let rec_go : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → rec_go k x }
 '''
 
 NESTED = '''use Core.Nat unqualified { Eq, eq }

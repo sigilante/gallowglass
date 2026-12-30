@@ -88,7 +88,8 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
                 prior_type_env=type_env_acc,
                 prior_type_constructors=type_cons_acc,
                 prior_method_class=method_class_acc,
-                prior_class_supers=class_supers_acc)
+                prior_class_supers=class_supers_acc,
+                type_constructors_out=type_cons_acc)
             type_env_acc = new_env
             type_env = new_env
             method_class_acc.update(evidence.method_class)

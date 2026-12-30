@@ -924,12 +924,14 @@ for two things) stays open.
 
 - Instance bodies keep binding their context by method name, one per
   class, so an instance context may constrain only one type variable, and
-  an instance at a multi-argument type (`Eq Result`) is used only where
-  its arguments are one type (or unsolved).  Two-variable contexts need
+  a constrained instance at a multi-argument type (`Eq Result`) is used
+  only where the arguments the program fixes are one type.  Two-variable contexts need
   applied instance heads (`Eq (Result a b)`) and are refused.
 - Class defaults were never type-checked.  They are now, so their calls
   carry evidence, but a default that does not check (Core.Nat's match a
   `Bool` against `0`) is tolerated and records none.
+- Constrained mutual recursion is refused: the shared-row encoding
+  (`_compile_mutual_scc`) never passed dictionaries.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
   has no type checker and keeps the first-argument rule, so it would
   miscompile the multi-variable cases the bootstrap now compiles.  No

@@ -261,7 +261,11 @@ let neq : Eq a => a -> a -> Bool = λ x y ->
 ```
 
 The compiler inserts an implicit dictionary parameter for each constraint. At
-call sites, the dictionary is resolved from the concrete type.
+call sites, the type checker resolves each dictionary from the types the
+function is used at, so constrained code must type-check. Each constraint
+names one type variable; an instance context constrains only one
+(`Eq a => Eq List`), and constrained functions cannot be mutually recursive
+yet (AUDIT.md D14).
 
 ### Prelude Type Classes
 

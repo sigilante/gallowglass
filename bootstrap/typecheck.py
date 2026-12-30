@@ -294,6 +294,9 @@ class TypeChecker:
         # The classes whose methods a name means while checking the body
         # of a constrained let: its constraints and their superclasses.
         self._classes_in_scope: frozenset = frozenset()
+        # Class method fq -> the type error of its default body, for the
+        # defaults that do not check (`_check_class_defaults`).
+        self.default_errors: dict[str, str] = {}
         self._init_builtins()
 
     # ------------------------------------------------------------------ #
@@ -1609,10 +1612,10 @@ class TypeChecker:
 
         Defaults were never type-checked before #133, and some do not
         check (Core.Nat's match a Bool against `0`).  A default that fails
-        is not an error here: it records no evidence, and codegen reports
-        the type error only if the default needs evidence (it calls a
-        constrained function).  Its metas are fresh, so a failed check
-        leaves no trace on other declarations."""
+        is not an error here: it records no evidence, and its type error
+        is kept (`default_errors`) for codegen to quote if the default
+        needs evidence (it calls a constrained function).  Its metas are
+        fresh, so a failed check leaves no trace on other declarations."""
         fq_cls = f"{prefix}.{decl.name}" if prefix else decl.name
         saved = self._classes_in_scope
         self._classes_in_scope = self._constraint_classes([(fq_cls, [])])
@@ -1627,7 +1630,8 @@ class TypeChecker:
                 try:
                     expected = self._instantiate(mc[2]) if mc else self.fresh()
                     self.unify(expected, self.infer({}, body), decl.loc)
-                except TypecheckError:
+                except TypecheckError as e:
+                    self.default_errors[fq_m] = str(e)
                     if before is not None:
                         for k in set(self.obligations) - before:
                             del self.obligations[k]
@@ -1732,11 +1736,6 @@ def typecheck_with_types(
 
     Raises TypecheckError on the first type error.
     """
-    tc = TypeChecker(module, filename)
-    if prior_type_env:
-        tc.type_env.update(prior_type_env)
-    if prior_type_constructors:
-        tc.type_constructors.update(prior_type_constructors)
     type_env, expr_types, _ = typecheck_with_evidence(
         program, scope_env, module, filename,
         prior_type_env=prior_type_env,
@@ -1756,11 +1755,15 @@ class Evidence:
         unsolved meta each of its variables was checked at.
     method_class: class method fq -> (class fq, class type variable, the
         method's scheme), for the classes this module declares.
+    class_supers: class fq -> its superclasses' names, likewise.
+    default_errors: class method fq -> the type error of its default
+        body, for defaults that do not check (they record no evidence).
     """
     obligations: dict[int, tuple]
     let_vars: dict[str, dict[str, Any]]
     method_class: dict[str, tuple]
     class_supers: dict[str, list[str]] = field(default_factory=dict)
+    default_errors: dict[str, str] = field(default_factory=dict)
 
 
 def typecheck_with_evidence(
@@ -1772,12 +1775,15 @@ def typecheck_with_evidence(
     prior_type_constructors: dict[str, list[tuple[str, int]]] | None = None,
     prior_method_class: dict[str, tuple] | None = None,
     prior_class_supers: dict[str, list[str]] | None = None,
+    type_constructors_out: dict | None = None,
 ) -> tuple[TypeEnv, dict[int, Any], Evidence]:
     """`typecheck_with_types`, also returning the dictionary `Evidence`.
 
     prior_method_class, prior_class_supers: upstream modules'
     `Evidence.method_class` and `Evidence.class_supers`, so imported
     classes' methods are recognised too.
+    type_constructors_out: if given, updated with the type constructor
+    registry after checking, for the next module's prior_type_constructors.
 
     Raises TypecheckError on the first type error.
     """
@@ -1793,6 +1799,8 @@ def typecheck_with_evidence(
     tc.expr_types = {}
     tc.obligations = {}
     tc.check(program, scope_env)
+    if type_constructors_out is not None:
+        type_constructors_out.update(tc.type_constructors)
     zonked = {k: tc._zonk(v) for k, v in tc.expr_types.items()}
     return tc.type_env, zonked, collect_evidence(
         tc, prior_method_class, prior_class_supers)
@@ -1816,4 +1824,5 @@ def collect_evidence(tc: TypeChecker,
                    if not prior_method_class or k not in prior_method_class}
     own_supers = {k: v for k, v in tc.class_supers.items()
                   if not prior_class_supers or k not in prior_class_supers}
-    return Evidence(obligations, let_vars, own_methods, own_supers)
+    return Evidence(obligations, let_vars, own_methods, own_supers,
+                    dict(tc.default_errors))
