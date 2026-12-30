@@ -601,6 +601,10 @@ so future sessions can pick up where the current one stopped.)
       error (it was compiled by guess before); the error quotes the type
       error. (e) Inside a constrained instance, a call of its own method
       at its own type is refused (it compiled to the element's method).
+      (f) An instance outside its type's module whose own module did not
+      type-check has no known head type and is not taken, even when it is
+      for the right type. (g) A fully qualified instance head
+      (`instance Size Core.List.List`) is refused, as before #133.
 
 - [ ] **D15. Pin-wrapped builds pin nullary constructors.**
       `build_modules(pin_wrap=True)` wraps every value in a pin, nullary
