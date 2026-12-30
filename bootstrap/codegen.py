@@ -243,8 +243,18 @@ class Compiler:
                  pre_class_defaults: dict | None = None,
                  pre_class_constraints: dict | None = None,
                  pre_con_info: dict | None = None,
-                 expr_types: dict | None = None):
+                 expr_types: dict | None = None,
+                 record_elaboration: bool = False,
+                 explicit_dicts: bool = False):
         self.module = module
+        # Glass IR (bootstrap/glass_ir_elab.py): when record_elaboration is
+        # set, the compiler records the choices it makes that the source does
+        # not show (dictionary parameters and arguments, which global a name
+        # compiled to), so Glass IR can render them.  explicit_dicts compiles
+        # a program whose dictionaries are already explicit (parsed Glass
+        # IR): no dictionary is inserted implicitly.
+        self.elab = ElabLog() if record_elaboration else None
+        self.explicit_dicts = explicit_dicts
         # id(expr) -> typecheck monotype, populated by typecheck_with_types.
         # When present, _infer_type_key prefers this over its surface heuristics.
         self.expr_types: dict | None = expr_types
@@ -3966,6 +3976,24 @@ class Compiler:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+@dataclass
+class ElabLog:
+    """What codegen decided that the source does not say (Glass IR).
+
+    lets:   fq → [(class_fq, type_args, [method_fq, ...])], the expanded
+            constraints of a constrained let, in dict-parameter order.
+    insts:  (class_short, type_key) → the same, for a constrained instance.
+    calls:  id(ExprApp) → [(class_fq, [chosen global fq, ...])], the
+            dictionaries a constrained call received, per constraint.
+    vars:   id(ExprVar) → ('self' | 'local' | 'global', name), how each
+            variable reference compiled (the global's key in env.globals).
+    """
+    lets: dict = field(default_factory=dict)
+    insts: dict = field(default_factory=dict)
+    calls: dict = field(default_factory=dict)
+    vars: dict = field(default_factory=dict)
+
 
 def compile_program(
     program: Program,
