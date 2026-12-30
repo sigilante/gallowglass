@@ -18,7 +18,7 @@ It targets the PLAN virtual machine — a minimal graph-reduction system with fo
 The implementation comprises:
 
 - A **Python bootstrap compiler** (`bootstrap/*.py`) that compiles the restricted Gallowglass dialect to Plan Assembler.
-- A **core prelude** (`prelude/src/Core/`) of 112 definitions across 8 modules, with pin-based module loading (BLAKE3-256), round-trip-verified Glass IR emission, and type-annotated Glass IR.
+- A **core prelude** (`prelude/src/Core/`) of 112 definitions across 8 modules, with pin-based module loading (BLAKE3-256), Glass IR emission (a render-parse-compile round trip on the prelude and the G3 fixtures, spec/01-glass-ir.md §6.3a), and type-annotated Glass IR.
 - A **self-hosting compiler** (`compiler/src/Compiler.gls`) written in restricted Gallowglass, emitting Plan Assembler. Validated end-to-end via the BPLAN harness: GLS `emit_program` processes the full `Compiler.gls` module and produces correct Plan Assembler output.
 
 Forward work (Rust VM, debugger, hardening) is tracked in `ROADMAP.md`. RPLAN self-host validation on Reaver (Phase G) and the compile-self fixed point (Phase H) are both complete.

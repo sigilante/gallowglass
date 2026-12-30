@@ -19,7 +19,7 @@ from bootstrap.pin import compute_pin_id
 from bootstrap.glass_ir import (
     render_fragment, render_expr, render_pattern, render_decl, render_module,
     collect_decl_deps, collect_pin_deps, render_scc_group,
-    verify_roundtrip,
+    verify_recompile,
 )
 
 
@@ -317,14 +317,14 @@ class TestRoundtrip(unittest.TestCase):
     def test_simple_roundtrip(self):
         """Simple nat literal round-trips."""
         resolved, compiled, _ = _compile('let main = 42')
-        results = verify_roundtrip(resolved, compiled, 'Test')
+        results = verify_recompile(resolved, compiled, 'Test')
         for ok, msg in results:
             self.assertTrue(ok, msg)
 
     def test_lambda_roundtrip(self):
         """Lambda expression round-trips."""
         resolved, compiled, _ = _compile('let inc = λ nn → nn')
-        results = verify_roundtrip(resolved, compiled, 'Test')
+        results = verify_recompile(resolved, compiled, 'Test')
         for ok, msg in results:
             self.assertTrue(ok, msg)
 
@@ -338,7 +338,7 @@ class TestRoundtrip(unittest.TestCase):
             '}'
         )
         resolved, compiled, _ = _compile(src)
-        results = verify_roundtrip(resolved, compiled, 'Test')
+        results = verify_recompile(resolved, compiled, 'Test')
         for ok, msg in results:
             self.assertTrue(ok, msg)
 
@@ -346,7 +346,7 @@ class TestRoundtrip(unittest.TestCase):
         """All declarations in a module round-trip."""
         src = 'let foo = 1\nlet bar = 2\nlet baz = 3'
         resolved, compiled, _ = _compile(src)
-        results = verify_roundtrip(resolved, compiled, 'Test')
+        results = verify_recompile(resolved, compiled, 'Test')
         for ok, msg in results:
             self.assertTrue(ok, msg)
         self.assertEqual(len(results), 3)
