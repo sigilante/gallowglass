@@ -1193,9 +1193,15 @@ class Compiler:
         body for a method of the instance's own class (self and sibling
         references) or of its context."""
         if self.evidence is None:
+            self._refuse_default_guess(expr)
             return None
         ob = self.evidence.obligations.get(id(expr))
-        if ob is None or ob[0] != 'method':
+        if ob is None and self._compiling_default:
+            ob = self._default_obligations.get(id(expr))
+        if ob is None:
+            self._refuse_default_guess(expr)
+            return None
+        if ob[0] != 'method':
             return None
         class_name, ty = ob[1]
         class_fq = self._class_fq_of(class_name)
@@ -1835,6 +1841,25 @@ class Compiler:
             return A(N(byte_length), N(content))
         else:
             return bapp(bl_val, cn_val)
+
+    def _refuse_default_guess(self, expr: Any) -> None:
+        """A class method used in a class default that has no evidence for
+        that use: by name it would be the instance's own method, right only
+        at the class variable, so without evidence the default is refused
+        rather than guessed (Glass IR recompiles, explicit_dicts, aside)."""
+        if (not self._compiling_default or self.explicit_dicts
+                or not isinstance(expr, ExprVar)):
+            return
+        fq = str(expr.name)
+        mod, _, short = fq.rpartition('.')
+        if not any(cfq.rpartition('.')[0] == mod and short in ms
+                   for cfq, ms in self._class_methods.items()):
+            return
+        raise CodegenError(
+            f'codegen: class default {self._compiling_default!r} calls '
+            f'{fq!r}, which needs dictionary evidence from the '
+            f'typechecker' + self._no_evidence_suffix(),
+            getattr(expr, 'loc', None))
 
     def _default_self_ref(self, expr: Any) -> str | None:
         """The instance method a class default's use of its own class's

@@ -977,3 +977,54 @@ instance Size ({head}) {{
 '''
     with pytest.raises(CodegenError, match='an applied head must name distinct type variables'):
         build(src)
+
+
+# ---------------------------------------------------------------------------
+# Class defaults in an unconstrained instance (no by-name guess)
+# ---------------------------------------------------------------------------
+
+TWF = '''\
+type Flag = | Off | On
+class Tw a {
+  one : a → Nat
+  again : a → Nat = λ x → one 0
+}
+instance Tw Nat {
+  one = λ n → 3
+}
+instance Tw Flag {
+  one = λ b → 7
+}
+let rf : Nat = again On
+'''
+
+
+def test_default_at_a_fixed_type_in_an_unconstrained_instance():
+    # `one 0` is Tw Nat, not the Flag instance's own method.
+    assert value(TWF, 'rf') == 3
+
+
+def test_default_at_a_fixed_type_in_an_unconstrained_instance_across_modules():
+    cls, rest = TWF.split('instance Tw Flag', 1)
+    user = ('use Cc unqualified { Flag, Off, On, Tw, one, again }\n'
+            'instance Tw Flag' + rest)
+    corpus = build_corpus([('Cc', cls.replace('let rf', '-- ')), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.rf']) == 3
+
+
+def test_default_at_the_class_variable_in_an_unconstrained_instance():
+    src = TWF.replace('λ x → one 0', 'λ x → one x')
+    assert value(src, 'rf') == 7
+
+
+def test_default_without_evidence_in_an_unconstrained_instance_is_refused():
+    # The default does not type-check, so nothing says which `one` it
+    # means; by name it would be Flag's (7), where `one 0` is Nat's (3).
+    from bootstrap.codegen import CodegenError
+    bad = TWF.replace('λ x → one 0',
+                      'λ x → match True { | 0 → one 0 | _ → one 0 }')
+    with pytest.raises(CodegenError, match="class default 'Test.again' calls "
+                       "'Test.one', which needs dictionary evidence.*default of "
+                       "Test.again"):
+        build(bad)
