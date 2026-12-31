@@ -338,3 +338,47 @@ def test_one_variable_constraints_still_compile(dialect):
 def test_fat_arrow_in_a_contract_is_not_a_constraint(dialect):
     src = 'let ff : Nat → Nat\n  | pre Proven (True => True)\n  = λ x → x\n'
     assert _raw_bindings(src, dialect)["Compiler.ff"] == "PLaw"
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_concrete_first_argument_constraint_refused(dialect):
+    src = ('class Rel a b {\n  rel : a → b → Nat\n}\n'
+           'let mc : ∀ a. Rel Nat a => a → Nat\n  = λ x → rel 0 x\n')
+    assert _raw_bindings(src, dialect)["Compiler.mc"] == "PReject"
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_unconstrained_applied_head_instance_refused(dialect):
+    src = _CLS2 + 'type Box a = | MkBox a\ninstance MyEq (Box a) {\n  my_eq = λ x y → 1\n}\n'
+    got = _raw_bindings(src, dialect)
+    assert got.get("Compiler.inst_MyEq_Box") == "PReject", got
+
+
+def _calls_reject(src, name, dialect):
+    """1 if binding `name`'s tree contains a PReject (an unresolved dict)."""
+    bc = compile_module_bplan()
+    toks = A(A(A(A(bc["Compiler.lex"], _bytes(src)), N(0)), N(1)), N(1))
+    rt = A(bc["Compiler.collect_record_types"], toks)
+    decls = A(A(bc["Compiler.parse_program"], rt), toks)
+    decls = A(A(bc["Compiler.resolve_program"], decls), N(NN_COMPILER))
+    out = A(A(A(bc["Compiler.compile_program_in"], N(dialect)), decls), N(NN_COMPILER))
+    for pair in _gls_list(out):
+        _, (nm, val) = _spine(pair)
+        if _name(_n(nm)) == name:
+            try:
+                decode(val)
+                return False
+            except ValueError as e:
+                return "PReject" in str(e)
+    raise KeyError(name)
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_unresolved_dictionary_is_refused(dialect):
+    """A call whose first argument is a global: the self-host cannot read
+    its type, and used to pass dictionary 0."""
+    src = (_CLS2 + 'instance MyEq Nat {\n  my_eq = λ x y → 1\n}\n'
+           'let same : ∀ a. MyEq a => a → a → Nat\n  = λ x y → my_eq x y\n'
+           'let nn : Nat = 4\nlet tt = same nn nn\nlet ok = same 4 4\n')
+    assert _calls_reject(src, "Compiler.tt", dialect)
+    assert not _calls_reject(src, "Compiler.ok", dialect)

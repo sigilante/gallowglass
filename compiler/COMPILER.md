@@ -303,9 +303,11 @@ Additional self-hosting constraints:
 - **No text interpolation** (build error messages by concatenation)
 - **Constraints on one type variable only.**  With no type checker, a
   constrained call takes every dictionary from its first argument's type.
-  A let constraining a second variable, or written in any form but
-  `C v =>`, and every constrained instance compile to a `PReject` binding,
-  printed as `!` so Reaver refuses the output (AUDIT.md D14a).
+  A let constraining a second variable or written in any form but
+  `C v =>`, every constrained instance and every instance at an applied
+  head compile to a `PReject` binding, and so does the dictionary of a
+  call whose first argument's type the self-host cannot read; `PReject`
+  is printed as `!`, so Reaver refuses the output (AUDIT.md D14a).
 
 ### Current handler limitations
 
