@@ -1340,3 +1340,16 @@ class Tw a {
     corpus = build_corpus([('Cc', cls), ('Test', user)])
     r = roundtrip_module(corpus[-1])
     assert r.ok, (r.error, r.plan_differences)
+
+
+def test_a_default_that_does_not_check_quotes_its_error_across_modules():
+    # Cc type-checks as a module; only its default does not.  The instance
+    # in Test is refused with the default's own type error, not a guess
+    # at why Cc passed on no evidence.
+    from bootstrap.codegen import CodegenError
+    cls = ('class Tw a {\n  one : a → Nat\n'
+           '  again : a → Nat = λ x → match True { | 0 → one x | _ → one x }\n}\n')
+    user = ('use Cc unqualified { Tw, one, again }\ntype F = | A\n'
+            'instance Tw F {\n  one = λ b → 7\n}\n')
+    with pytest.raises(CodegenError, match="default of Cc.again: .*type error"):
+        build_corpus([('Cc', cls), ('Test', user)])

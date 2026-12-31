@@ -1623,11 +1623,13 @@ class TypeChecker:
         with the class (and its superclasses) in scope, so the uses in it
         carry dictionary evidence for codegen like any other body's.
 
-        Defaults were never type-checked before #133, and some do not
-        check (Core.Nat's match a Bool against `0`).  A default that fails
-        is not an error here: it records no evidence, and its type error
-        is kept (`default_errors`) for codegen to quote if the default
-        needs evidence (it calls a constrained function).  Its metas are
+        Defaults were never type-checked before #133.  A default must be as
+        general as its method's type (it serves every instance): one that
+        fixes or equates the method's type variables fails like one that
+        does not check.  A default that fails is not an error here: it
+        records no evidence, and its type error is kept (`default_errors`)
+        for codegen to quote if the default needs a dictionary (it uses a
+        class method or calls a constrained function).  Its metas are
         fresh, so a failed check leaves no trace on other declarations."""
         fq_cls = f"{prefix}.{decl.name}" if prefix else decl.name
         saved = self._classes_in_scope

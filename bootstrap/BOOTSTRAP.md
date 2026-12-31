@@ -112,7 +112,8 @@ syntax (spec/06-surface-syntax.md).
 >
 > Dictionaries are chosen from the type checker's evidence (M11.7, #133), so
 > constrained code must type-check: in a module with a type error it is a
-> codegen error that quotes the type error.  Each constraint names one type
+> codegen error that quotes the type error (a default of a class from
+> another module uses that module's evidence).  Each constraint names one type
 > variable; an instance context over several needs an applied head
 > (`Eq a, Eq b => Eq (Result a b)`), and constrained
 > functions cannot be mutually recursive yet (DECISIONS.md §"Dictionaries

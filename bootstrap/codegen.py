@@ -298,9 +298,12 @@ class Compiler:
         # ({class method fq: the instance's method global}, the instance's
         # dictionary parameter names), for `_default_self_ref`.
         self._default_self: tuple | None = None
-        # The evidence of class default bodies (id(ExprVar) -> obligation),
-        # from the module that declares the class: an instance in another
-        # module compiles the default but has no evidence for it.
+        # The evidence of class default bodies, from the module that
+        # declares the class: an instance in another module compiles the
+        # default but has no evidence for it.  id(ExprVar) -> obligation;
+        # ('classvar', method fq) -> the meta of the default's class
+        # variable; ('error', method fq) -> the type error of a default
+        # that did not check.
         self._default_obligations: dict = dict(pre_default_obligations or {})
         # Applied-head instance -> {head variable: meta} made by codegen
         # when there is no evidence (`_head_metas`); ids below zero, apart
@@ -858,9 +861,13 @@ class Compiler:
                         if ob is not None:
                             self._default_obligations[id(e)] = ob
                 for name in defaults:
-                    cv = self.evidence.default_vars.get(f'{self.module}.{name}')
+                    fq_m = f'{self.module}.{name}'
+                    cv = self.evidence.default_vars.get(fq_m)
                     if cv is not None:
-                        self._default_obligations[('classvar', f'{self.module}.{name}')] = cv
+                        self._default_obligations[('classvar', fq_m)] = cv
+                    if fq_m in self.evidence.default_errors:
+                        self._default_obligations[('error', fq_m)] = \
+                            self.evidence.default_errors[fq_m]
 
     def _expand_superclass_constraints(self, constraints: list) -> list:
         """Expand constraints to include superclass methods (flat expansion).
@@ -950,15 +957,19 @@ class Compiler:
 
     def _no_evidence_suffix(self) -> str:
         default = getattr(self, '_compiling_default', None)
-        if (default and self.evidence is not None
-                and default in self.evidence.default_errors):
+        err = None
+        if default and self.evidence is not None:
+            err = self.evidence.default_errors.get(default)
+        if default and err is None:
+            err = self._default_obligations.get(('error', default))
+        if err is not None:
             return (f', which it could not give for the default of {default}: '
-                    f'{self.evidence.default_errors[default]}')
+                    f'{err}')
         if default and default.rsplit('.', 1)[0] != self.module:
             mod = default.rsplit('.', 1)[0]
-            return (f', which the compile of {mod} did not pass on: '
-                    f'{mod} did not type-check, or was compiled without '
-                    f'its evidence')
+            return (f', which {mod} passed on none for this default: {mod} '
+                    f'did not type-check, or was compiled without the type '
+                    f'checker')
         if self.no_evidence_reason:
             return f', which it could not give: {self.no_evidence_reason}'
         return (': compile through bootstrap.build, or pass '
@@ -1209,9 +1220,14 @@ class Compiler:
     def _method_dict(self, expr: Any) -> tuple | None:
         """(dictionary, method index) for a class-method use whose
         dictionary comes from evidence, else None: the use compiles by
-        name, as it always has, without evidence, and inside an instance
+        name.  By name: without evidence outside a class default (in a
+        default, a use with no evidence is refused, `_refuse_default_guess`,
+        except when explicit Glass IR is recompiled), and inside an instance
         body for a method of the instance's own class (self and sibling
-        references) or of its context."""
+        references) or of its context.  In a default, another class's
+        method at the class variable takes that class's instance at the
+        instance's type, and a dictionary at any other type variable is
+        refused (`_refuse_free_default_var`)."""
         ob = (self.evidence.obligations.get(id(expr))
               if self.evidence is not None else None)
         if ob is None and self._compiling_default:
@@ -1239,7 +1255,8 @@ class Compiler:
             # A context over several variables binds no dictionary by
             # method name at all (`_compile_inst`).  Otherwise (a bare head,
             # or an open type that is no head variable: a class default's
-            # class variable) the by-name binding stands.
+            # class variable, for the class's own method) the by-name
+            # binding stands.
             # In a class default, the class variable is the instance's own
             # type: a use there of another class's method (a superclass's,
             # say) takes that class's instance at this type, not the

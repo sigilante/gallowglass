@@ -1017,9 +1017,9 @@ ordinary instance choice.  The evidence of a default body is recorded by
 the module that declares the class and passed to downstream compilers
 with the class defaults (`_default_obligations`); a default that records
 none (it does not type-check) is a codegen error inside a constrained
-instance rather than a guess, except when explicit Glass IR is
-recompiled, where the module round trip's PLAN comparison checks the
-choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
+instance rather than a guess (in every instance since the next
+section), except when explicit Glass IR is recompiled, where the module
+round trip's PLAN comparison checks the choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
 and so never type-checked; they now match `False`, which compiles to the
 same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
 three prelude values change PinId on both dialects:
@@ -1053,12 +1053,17 @@ was refused.  Also:
 
 - a class-method use in a default that has no evidence is refused in
   every instance, not only constrained ones: by name it is the
-  instance's own method, which is right only at the class variable;
+  instance's own method, which is right only at the class variable.
+  The error quotes the default's type error, carried across modules
+  with its evidence.  Recompiling explicit Glass IR is the exception,
+  as above;
 - calls of constrained functions in a default, and uses of them as
   values, read the evidence carried from the class's module, also when
   explicit Glass IR is recompiled;
 - a default must be as general as its method's type: one that fixes or
-  equates the method's type variables is a type error;
+  equates the method's type variables is treated like one that does not
+  type-check (it records no evidence, and is refused only where it needs
+  a dictionary);
 - a dictionary in a default at a type variable other than the class
   variable is refused: the method's type does not constrain it, so no
   dictionary for it exists (it took the context's).
