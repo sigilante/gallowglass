@@ -1028,3 +1028,102 @@ def test_default_without_evidence_in_an_unconstrained_instance_is_refused():
                        "'Test.one', which needs dictionary evidence.*default of "
                        "Test.again"):
         build(bad)
+
+
+# A class default's class variable is the instance's own type, so another
+# class's method used there (a superclass's, or a constrained function's
+# dictionary) is that class's instance at the instance's type.
+
+UP = '''\
+type Box a = | MkBox a
+class Tw a {
+  one : a → Nat
+}
+class Tw a => Up a {
+  upp : a → Nat
+  again : a → Nat = λ x → one x
+}
+'''
+UP_INST = '''\
+let k7 : ∀ a. a → Nat = λ b → 7
+let k70 : ∀ a. a → Nat = λ b → 70
+let k1 : ∀ a. a → Nat = λ b → 1
+instance Tw Nat {
+  one = k7
+}
+instance Tw a => Tw (Box a) {
+  one = k70
+}
+instance Tw a => Up (Box a) {
+  upp = k1
+}
+let res : Nat = again (MkBox 0)
+'''
+
+
+def test_default_calls_a_superclass_method_at_the_instance_type():
+    # x : Box a, so `one x` is Tw (Box a) (70), not the context's Tw a (7).
+    assert value(UP + UP_INST, 'res') == 70
+
+
+def test_default_calls_a_superclass_method_at_the_instance_type_across_modules():
+    user = 'use Cc unqualified { Box, MkBox, Tw, one, Up, upp, again }\n' + UP_INST
+    corpus = build_corpus([('Cc', UP), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.res']) == 70
+
+
+def test_default_calls_a_superclass_method_in_an_unconstrained_instance():
+    src = UP + '''\
+instance Tw Nat {
+  one = λ n → 7
+}
+instance Up Nat {
+  upp = λ n → 1
+}
+let res : Nat = again 0
+'''
+    assert value(src, 'res') == 7
+
+
+GEN = CLASSES + '''\
+let gen : ∀ a. Size a => a → Nat = λ x → size x
+class Tw a {
+  one : a → Nat
+  viagen : a → Nat = λ x → gen x
+  atnat : a → Nat = λ x → gen 0
+}
+instance Tw Flag {
+  one = λ f → 5
+}
+let rg : Nat = viagen On
+let rn : Nat = atnat On
+'''
+
+
+def test_default_calls_a_constrained_function():
+    assert value(GEN, 'rg') == 2 and value(GEN, 'rn') == 1
+
+
+def test_default_calls_a_constrained_function_across_modules():
+    cls, rest = GEN.split('instance Tw Flag', 1)
+    user = ('use Cc unqualified { Flag, Off, On, Size, size, Tw, one, viagen, atnat }\n'
+            'instance Tw Flag' + rest)
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    got = corpus[-1].compiled
+    assert evaluate(got['Test.rg']) == 2 and evaluate(got['Test.rn']) == 1
+
+
+def test_default_from_a_checked_module_survives_a_type_error_elsewhere():
+    # The class module's evidence for its default is carried over, so an
+    # unrelated type error in the instancing module does not refuse it.
+    cls = 'class Tw a {\n  one : a → Nat\n  again : a → Nat = λ x → one x\n}\n'
+    user = ('use Cc unqualified { Tw, one, again }\n'
+            'type F = | A | B\n'
+            'instance Tw F {\n  one = λ b → 7\n}\n'
+            'let bad : Nat = match True { | 0 → 1 | _ → 2 }\n'
+            'let res : Nat = 5\n')
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert corpus[-1].type_env is None
+    assert evaluate(corpus[-1].compiled['Test.res']) == 5

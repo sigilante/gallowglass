@@ -852,6 +852,10 @@ class Compiler:
                         ob = self.evidence.obligations.get(id(e))
                         if ob is not None:
                             self._default_obligations[id(e)] = ob
+                for name in defaults:
+                    cv = self.evidence.default_vars.get(f'{self.module}.{name}')
+                    if cv is not None:
+                        self._default_obligations[('classvar', f'{self.module}.{name}')] = cv
 
     def _expand_superclass_constraints(self, constraints: list) -> list:
         """Expand constraints to include superclass methods (flat expansion).
@@ -973,6 +977,7 @@ class Compiler:
         class_short = class_fq.split('.')[-1]
         while isinstance(ty, TMeta) and ty.ref is not None:
             ty = ty.ref
+        ty = self._at_instance_type(ty, loc)
         if isinstance(ty, TMeta):
             frame = self._dict_frame
             if frame is not None and frame[0] == 'let':
@@ -1172,6 +1177,8 @@ class Compiler:
     def _call_dicts(self, fq: str, expr: Any, loc) -> list:
         """The dictionaries a use of constrained global `fq` passes."""
         ob = self.evidence.obligations.get(id(expr)) if self.evidence else None
+        if ob is None and self._compiling_default:
+            ob = self._default_obligations.get(id(expr))
         if ob is None or ob[0] != 'call':
             raise CodegenError(
                 f'codegen: call to constrained {fq!r} needs dictionary '
@@ -1192,10 +1199,8 @@ class Compiler:
         name, as it always has, without evidence, and inside an instance
         body for a method of the instance's own class (self and sibling
         references) or of its context."""
-        if self.evidence is None:
-            self._refuse_default_guess(expr)
-            return None
-        ob = self.evidence.obligations.get(id(expr))
+        ob = (self.evidence.obligations.get(id(expr))
+              if self.evidence is not None else None)
         if ob is None and self._compiling_default:
             ob = self._default_obligations.get(id(expr))
         if ob is None:
@@ -1222,7 +1227,20 @@ class Compiler:
             # method name at all (`_compile_inst`).  Otherwise (a bare head,
             # or an open type that is no head variable: a class default's
             # class variable) the by-name binding stands.
-            head_metas = self.evidence.inst_vars.get(frame[1]) or {}
+            # In a class default, the class variable is the instance's own
+            # type: a use there of another class's method (a superclass's,
+            # say) takes that class's instance at this type, not the
+            # context's dictionary for the element type.
+            if (open_type and class_fq != frame[3]
+                    and self._default_class_var(ty)):
+                methods = self._class_methods.get(class_fq, [])
+                short = str(expr.name).split('.')[-1]
+                if short in methods:
+                    return (self._resolve_dict(class_fq, ty,
+                                               getattr(expr, 'loc', None)),
+                            methods.index(short))
+            head_metas = (self.evidence.inst_vars.get(frame[1])
+                          if self.evidence is not None else None) or {}
             at_head_var = open_type and any(
                 isinstance(m, TMeta) and m.id == ty.id for m in head_metas.values())
             by_name = (len({e[1] for e in frame[2]}) <= 1
@@ -1841,6 +1859,32 @@ class Compiler:
             return A(N(byte_length), N(content))
         else:
             return bapp(bl_val, cn_val)
+
+    def _default_class_var(self, ty: Any) -> bool:
+        """Whether `ty` is the class variable of the class default being
+        compiled (inside an instance, that is the instance's own type)."""
+        from bootstrap.typecheck import TMeta
+        if not self._compiling_default or not isinstance(ty, TMeta):
+            return False
+        frame = self._dict_frame
+        if frame is None or frame[0] != 'inst':
+            return False
+        cv = self._default_obligations.get(('classvar', self._compiling_default))
+        return isinstance(cv, TMeta) and cv.id == ty.id
+
+    def _at_instance_type(self, ty: Any, loc) -> Any:
+        """A class default's class variable, read as the instance's type."""
+        if not self._default_class_var(ty):
+            return ty
+        frame = self._dict_frame
+        inst_ty = (self.evidence.inst_types.get(frame[1])
+                   if self.evidence is not None else None)
+        if inst_ty is None:
+            raise CodegenError(
+                f'codegen: class default {self._compiling_default!r} needs '
+                f'the type of instance {frame[1]!r} from the typechecker'
+                + self._no_evidence_suffix(), loc)
+        return inst_ty
 
     def _refuse_default_guess(self, expr: Any) -> None:
         """A class method used in a class default that has no evidence for
