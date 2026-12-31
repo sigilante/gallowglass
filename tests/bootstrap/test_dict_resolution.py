@@ -1218,8 +1218,13 @@ instance Ord a => Cl (Box a) {
 let r3 : Nat = match big (MkBox 3) (MkBox 2) { | MkBox v → v }
 let r4 : Nat = match same (MkBox 3) (MkBox 3) { | True → 1 | False → 0 }
 '''
-    assert value(src, 'r3', prelude=True) == 3
-    assert value(src, 'r4', prelude=True) == 1
+    # Without jets: an earlier test registers the prelude's jets for the
+    # whole process, and they evaluated the old miscompile to the right
+    # answer (Witchhunter).
+    from dev.harness.eval import evaluate_without_jets
+    got = build(src, prelude=True)
+    assert evaluate_without_jets(got['Test.r3']) == 3
+    assert evaluate_without_jets(got['Test.r4']) == 1
 
 
 def test_prelude_show_in_a_default_at_option():
@@ -1289,7 +1294,7 @@ instance Tw a => Up (Box a) {
 }
 let res : Nat = again (MkBox 0) 5
 '''
-    with pytest.raises(CodegenError, match='at a type variable its type does not constrain'):
+    with pytest.raises(CodegenError, match='at a type variable other than the class variable'):
         build(src)
 
 
@@ -1353,3 +1358,45 @@ def test_a_default_that_does_not_check_quotes_its_error_across_modules():
             'instance Tw F {\n  one = λ b → 7\n}\n')
     with pytest.raises(CodegenError, match="default of Cc.again: .*type error"):
         build_corpus([('Cc', cls), ('Test', user)])
+
+
+def test_default_matching_bool_against_zero_is_now_refused():
+    # A trade-off, not a fix: this ill-typed default (the prelude's style
+    # before #133) compiled to the right answer by name at the class
+    # variable; with no evidence it is now refused, with its type error.
+    from bootstrap.codegen import CodegenError
+    src = """type F = | A | B
+class Eq2 a {
+  eq2 : a → a → Bool
+  neq2 : a → a → Bool = λ x y → match (eq2 x y) { | 0 → True | _ → False }
+}
+instance Eq2 F {
+  eq2 = λ x y → True
+}
+let r1 : Bool = neq2 A B
+"""
+    with pytest.raises(CodegenError, match="default of Test.neq2: .*type error"):
+        build(src)
+
+
+def test_method_level_constraint_is_refused():
+    # `Tw b` on ox's own type: no dictionary for it is ever passed, and an
+    # instance body's `one y` took the instance's own method (7 for 3).
+    from bootstrap.codegen import CodegenError
+    src = """type F = | A | B
+class Tw a {
+  one : a → Nat
+  ox : ∀ b. Tw b => a → b → Nat
+}
+instance Tw Nat {
+  one = (λ b → 3)
+  ox = (λ x y → 0)
+}
+instance Tw F {
+  one = (λ b → 7)
+  ox = λ x y → one y
+}
+let res : Nat = ox A 0
+"""
+    with pytest.raises(CodegenError, match="constraint in a method's own type is not supported"):
+        build(src)

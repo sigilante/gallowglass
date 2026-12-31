@@ -630,10 +630,13 @@ so future sessions can pick up where the current one stopped.)
       instance at the instance's type (it took the context's dictionary
       for the element: `one x` gave `Tw a`'s method in `Up (Box a)`). A
       default that needs a dictionary and has no evidence for it is
-      refused, in any instance (an unconstrained instance took its own
-      method by name, wrong at a fixed type: `one 0` gave the `Flag`
-      instance's `one`, even for a well-typed default whose class is in
-      another module). A default has no evidence when it does not
+      refused, in any instance. An unconstrained instance took its own
+      method by name, which is wrong at a fixed type (`one 0` gave the
+      `Flag` instance's `one`, even for a well-typed default whose class
+      is in another module) but right at the class variable: an ill-typed
+      default used only there (a `Bool` matched against `0`) compiled
+      correctly before and is now refused (test:
+      `test_default_matching_bool_against_zero_is_now_refused`). A default has no evidence when it does not
       type-check or is less general than its method's type (it fixes or
       equates the method's type variables), or when its class's module
       did not type-check; the error quotes the default's type error,
@@ -641,7 +644,10 @@ so future sessions can pick up where the current one stopped.)
       dictionary. So a module with any type error refuses the defaults
       that need a dictionary of the classes it declares, as it refuses
       constrained code (d). A dictionary in a default at a type variable
-      other than the class variable is refused (it took the context's).
+      other than the class variable is refused (it took the context's),
+      and so is a constraint in a class method's own type (`ox : ∀ b. Tw
+      b => a → b → Nat`): no call passed its dictionary, and an instance
+      body's `one y` took the instance's own method (7 for 3).
       Recompiling explicit Glass IR still compiles a default's own-class
       method use with no evidence by name; the round trip's PLAN
       comparison checks it. Still open: a default calling a constrained

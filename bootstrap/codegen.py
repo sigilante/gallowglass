@@ -845,6 +845,17 @@ class Compiler:
         """Register typeclass method names, superclass constraints, and default bodies."""
         fq_cls = f'{self.module}.{decl.name}'
         methods = [m.name for m in decl.members if isinstance(m, ClassMember)]
+        for m in decl.members:
+            if (isinstance(m, ClassMember) and m.ty is not None
+                    and self._extract_constraints(m.ty)):
+                # Nothing passes such a constraint's dictionary: a call
+                # gives only the class's, and an instance body or default
+                # took the use by name (the instance's own method).
+                raise CodegenError(
+                    f'codegen: class method {decl.name}.{m.name}: a '
+                    f'constraint in a method\'s own type is not supported; '
+                    f'constrain the class, or use a constrained function',
+                    getattr(m, 'loc', None) or getattr(decl, 'loc', None))
         self._class_methods[fq_cls] = methods
         if decl.constraints:
             self._class_constraints[fq_cls] = decl.constraints
@@ -1907,8 +1918,9 @@ class Compiler:
 
     def _refuse_free_default_var(self, class_fq: str, ty: Any, loc) -> None:
         """In a class default, a dictionary at a type variable other than
-        the class variable: the method's type does not constrain it, so no
-        dictionary for it exists (by name it took the context's)."""
+        the class variable: no dictionary for it is passed (method-level
+        constraints are refused, `_compile_class`), so none exists; by
+        name it took the context's."""
         from bootstrap.typecheck import TMeta
         frame = self._dict_frame
         if (not self._compiling_default or frame is None
@@ -1923,8 +1935,8 @@ class Compiler:
             return
         raise CodegenError(
             f'codegen: class default {self._compiling_default!r} needs '
-            f'{class_fq.split(".")[-1]} at a type variable its type does '
-            f'not constrain', loc)
+            f'{class_fq.split(".")[-1]} at a type variable other than the '
+            f'class variable, for which no dictionary is passed', loc)
 
     def _has_evidence(self) -> bool:
         """Whether uses compiled now take dictionaries from evidence: the

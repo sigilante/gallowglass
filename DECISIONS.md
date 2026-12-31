@@ -1065,11 +1065,21 @@ was refused.  Also:
   type-check (it records no evidence, and is refused only where it needs
   a dictionary);
 - a dictionary in a default at a type variable other than the class
-  variable is refused: the method's type does not constrain it, so no
-  dictionary for it exists (it took the context's).
+  variable is refused: no dictionary for it is passed, so none exists
+  (it took the context's);
+- a constraint in a class method's own type (`ox : ∀ b. Tw b => a → b
+  → Nat`) is refused at the class: no call passes its dictionary, and an
+  instance body's use took the instance's own method by name.
 
-No PLAN of the prelude or the G3 fixtures changes (no PinId changes); the
-programs that changed compiled to a wrong value or were refused.
+No PLAN of the prelude or the G3 fixtures changes (no PinId changes).
+Most programs that changed compiled to a wrong value or were refused
+before.  Not all: a default that does not type-check, or is less general
+than its type, used to compile by name and was right wherever its uses
+were at the class variable (`neq2 = λ x y → match (eq2 x y) { | 0 → True
+| _ → False }`, matching a `Bool` against `0` as the prelude did before
+#133).  Such a default is now refused where it needs a dictionary, with
+its type error; correct it to type-check.  Nothing in the prelude or the
+compiler is affected.
 
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 
