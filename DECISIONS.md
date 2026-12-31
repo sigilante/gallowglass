@@ -922,11 +922,19 @@ for two things) stays open.
 
 ### What is still guessed or refused
 
-- Instance bodies keep binding their context by method name, one per
-  class, so an instance context may constrain only one type variable, and
-  a constrained instance at a multi-argument type (`Eq Result`) is used
-  only where the arguments the program fixes are one type.  Two-variable contexts need
-  applied instance heads (`Eq (Result a b)`) and are refused.
+- An instance context over one type variable is bound by method name, one
+  dictionary per class, as before.  One over several needs an applied
+  head that names them (`Eq a, Eq b => Eq (Result a b)`): the type
+  checker checks the body with each head variable at its own type and
+  keeps them apart, as for a constrained let (`Evidence.inst_vars`);
+  codegen binds the context per (class, variable) and takes every
+  dictionary in the body from the evidence; a use site gives each context
+  variable the dictionary of the type argument in its position, and an
+  argument the program leaves unfixed is an error, not a guess.  A bare
+  head (`Eq Result`) cannot say which argument a variable is, so a
+  several-variable context there is refused, and a bare-headed instance
+  at a multi-argument type is used only where the arguments the program
+  fixes are one type.
 - Class defaults were never type-checked.  They are now, so their calls
   carry evidence, but a default that does not check (Core.Nat's match a
   `Bool` against `0`) is tolerated and records none.
@@ -948,9 +956,15 @@ for two things) stays open.
   each instance's head type (`Evidence.inst_heads`); an orphan instance
   for another module's same-named type is not taken.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
-  has no type checker and keeps the first-argument rule, so it would
-  miscompile the multi-variable cases the bootstrap now compiles.  No
-  self-host fixture uses them; the bootstrap is the reference.
+  has no type checker and keeps the first-argument rule.  It refuses what
+  the rule cannot compile rather than guess: a let constraining a second
+  type variable, a constraint form other than `C v =>`, and any
+  constrained instance.  A refused binding is a `PReject`, which both
+  emitters print as `!`, the self-host's way of failing loud without an
+  error channel.  A one-variable constraint whose variable is not the
+  first argument's type is still compiled by the rule (AUDIT.md D14a).
+  No self-host fixture uses any of these; the bootstrap is the
+  reference.
 
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 

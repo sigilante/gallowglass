@@ -968,9 +968,19 @@ class Compiler:
                     if cfq == class_fq and fvar == var:
                         return ('param', class_fq, fvar, names)
             elif frame is not None and frame[0] == 'inst':
-                for cfq, fvar, _methods, names in frame[2]:
-                    if cfq == class_fq:
-                        return ('param', class_fq, fvar, names)
+                own = self.evidence.inst_vars.get(frame[1]) \
+                    if self.evidence else None
+                if own:
+                    # An applied head: the meta is one of its variables.
+                    var = next((v for v, m in own.items()
+                                if isinstance(m, TMeta) and m.id == ty.id), None)
+                    for cfq, fvar, _methods, names in frame[2]:
+                        if cfq == class_fq and fvar == var:
+                            return ('param', class_fq, fvar, names)
+                else:
+                    for cfq, fvar, _methods, names in frame[2]:
+                        if cfq == class_fq:
+                            return ('param', class_fq, fvar, names)
             raise CodegenError(
                 f'codegen: cannot tell which {class_short} instance to use: '
                 f'the type here is not fixed by the program.  Annotate it, or '
@@ -982,8 +992,31 @@ class Compiler:
         inst_base, keys = self._instance_keys(class_fq, type_key, loc,
                                               self._type_fq(ty))
         subs = []
-        contexts = self._inst_contexts.get(inst_base, (class_fq, []))[1]
-        if contexts:
+        info = self._inst_contexts.get(inst_base, (class_fq, []))
+        contexts = info[1]
+        head_vars = info[3] if len(info) > 3 else None
+        if contexts and head_vars:
+            # An applied head: each context variable is the type argument
+            # in its position (`Eq (Result a b)` at `Result Nat Bool`
+            # takes Eq Nat for a and Eq Bool for b).
+            args = []
+            head = ty
+            while isinstance(head, TMeta) and head.ref is not None:
+                head = head.ref
+            while isinstance(head, TApp):
+                args.insert(0, head.arg)
+                head = head.fun
+                while isinstance(head, TMeta) and head.ref is not None:
+                    head = head.ref
+            if len(args) != len(head_vars):
+                raise CodegenError(
+                    f'codegen: instance {class_short} {type_key} is for a type '
+                    f'with {len(head_vars)} argument(s), but this use is at '
+                    f'{_mono_str(ty)}', loc)
+            for cfq, var in contexts:
+                subs.append(self._resolve_dict(
+                    cfq, args[head_vars.index(var)], loc))
+        elif contexts:
             args = []
             head = ty
             while isinstance(head, TMeta) and head.ref is not None:
@@ -1156,6 +1189,9 @@ class Compiler:
             from bootstrap.typecheck import TMeta
             open_type = isinstance(ty, TMeta) and ty.ref is None
             own_key = frame[1].rsplit('_', 1)[-1]
+            # A context over several variables binds no dictionary by
+            # method name (`_compile_inst`): every use takes evidence.
+            by_name = len({e[1] for e in frame[2]}) <= 1
             if class_fq == frame[3] and not open_type and \
                     self._type_to_instance_key(ty) == own_key and frame[2]:
                 # The instance's own method at its own type, inside a
@@ -1169,9 +1205,11 @@ class Compiler:
                     f'(as Core.List does with list_eq_go)',
                     getattr(expr, 'loc', None))
             if class_fq == frame[3] and (
-                    open_type or self._type_to_instance_key(ty) == own_key):
+                    (open_type and by_name)
+                    or (not open_type
+                        and self._type_to_instance_key(ty) == own_key)):
                 return None
-            if open_type and any(c == class_fq for c, *_r in frame[2]):
+            if open_type and by_name and any(c == class_fq for c, *_r in frame[2]):
                 return None
         methods = self._class_methods.get(class_fq, [])
         short = str(expr.name).split('.')[-1]
@@ -1255,34 +1293,43 @@ class Compiler:
         # Compute constraint dict param FQs (empty for unconstrained instances).
         dict_param_fqs: list[str] = []
         frame = []
+        from bootstrap.typecheck import instance_head_vars
+        head_vars = instance_head_vars(decl)
         if decl.constraints:
             expanded = self._expand_superclass_constraints(decl.constraints)
+            ctx_vars = {self._constraint_var(c, a, decl) for c, a in expanded}
+            # A context over one type variable binds its dictionaries by
+            # method name, as it always has.  One over several needs an
+            # applied head (`Eq a, Eq b => Eq (Result a b)`), which says
+            # which type argument each variable is; its dictionaries are
+            # bound per (class, variable) and every use in the body takes
+            # its dictionary from the evidence.
+            multi = len(ctx_vars) > 1
+            if multi and head_vars is None:
+                raise CodegenError(
+                    f'codegen: instance {decl.class_name} {type_key}: a context '
+                    f'over more than one type variable needs a head that names '
+                    f'them, as in {decl.class_name} ({type_key} '
+                    f'{" ".join(sorted(ctx_vars))})', getattr(decl, 'loc', None))
             elab_entry = []
             for class_short, _type_args in expanded:
                 cfq = self._resolve_class_fq(class_short)
                 constraint_methods = self._class_methods.get(cfq, [class_short])
                 cmod = cfq.rsplit('.', 1)[0]
-                elab_entry.append((cfq, _type_args,
-                                   [f'{cmod}.{m}' for m in constraint_methods]))
                 var = self._constraint_var(class_short, _type_args, decl)
-                names = [f'{cmod}.{m}' for m in constraint_methods]
+                names = ([self._dict_param_name(cfq, var, m)
+                          for m in constraint_methods] if multi
+                         else [f'{cmod}.{m}' for m in constraint_methods])
+                elab_entry.append((cfq, _type_args, names))
                 frame.append((cfq, var, constraint_methods, names))
                 dict_param_fqs.extend(names)
             if self.elab is not None:
                 self.elab.insts[id(decl)] = elab_entry
-            # An instance body binds its context dictionaries by method
-            # name, one per class, and a use site gives every context the
-            # dictionary of one type argument (`_resolve_dict`): both hold
-            # only while the context constrains a single type variable.
-            if len({var for _c, var, _m, _n in frame}) > 1:
-                raise CodegenError(
-                    f'codegen: instance {decl.class_name} {type_key}: a context '
-                    f'over more than one type variable is not supported yet '
-                    f'(#133)', getattr(decl, 'loc', None))
         base = f'{self.module}.inst_{decl.class_name}_{type_key}'
         head_fq = self.evidence.inst_heads.get(base) if self.evidence else None
         self._inst_contexts[base] = (
-            class_fq, [(cfq, var) for cfq, var, _m, _n in frame], head_fq)
+            class_fq, [(cfq, var) for cfq, var, _m, _n in frame], head_fq,
+            head_vars)
         saved_frame = self._dict_frame
         self._dict_frame = ('inst', f'{self.module}.inst_{decl.class_name}_{type_key}',
                             frame, class_fq)

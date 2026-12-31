@@ -728,3 +728,47 @@ def test_nested_instance_dictionary_round_trips(dialect):
         rt = roundtrip_module(mb)
         assert rt.ok, rt
         assert '[Core.List.inst_Eq_List [Core.Nat.inst_Eq_Nat]]' in rt.text
+
+
+TWO_VAR_INSTANCES = DICT_SHAPES + '''instance Weight Nat {
+  weight = λ n → 10
+}
+type Two a b = | Lft a | Rgt b
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+instance Size a, Size b => Weight (Two a b) {
+  weight = λ t → match t { | Lft x → size x | Rgt y → (λ z → size z) y }
+}
+let v2 : Two Nat Flag = Rgt On
+let t6 : Nat = size v2
+let t7 : Nat = weight v2
+let gen : ∀ a b. Size a => Weight b => Two a b → Nat = λ t → size t
+'''
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+def test_two_variable_instance_contexts_round_trip(dialect):
+    with _using(dialect):
+        corpus = build_corpus([('Compiler', TWO_VAR_INSTANCES)])
+        mb, store = corpus[0], _store(corpus)
+        rt = roundtrip_module(mb)
+        assert rt.ok, rt
+        # Each field projects the dictionary of its own type variable.
+        assert ('instance (size_a : Compiler.Size a), (size_b : Compiler.Size b)'
+                ' => Compiler.Weight (Compiler.Two a b)') in rt.text
+        assert 'Compiler.Lft x → size_a.size x' in rt.text
+        assert ('Compiler.inst_Size_Two_size [Compiler.inst_Size_Nat] '
+                '[Compiler.inst_Weight_Flag] Compiler.v2') in rt.text
+        fr = FragmentRenderer(corpus, store)
+        for focus, decls in fr.units(mb):
+            assert check_fragment(fr.render(mb, focus, decls), mb, store).ok, focus
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+def test_two_variable_instance_with_swapped_dictionaries_is_rejected(dialect):
+    with _using(dialect):
+        mb, store, frags = _fragments(TWO_VAR_INSTANCES)
+        frag = frags['Compiler.inst_Weight_Two']
+        _rejects(frag, mb, store, 'Compiler.Lft x → size_a.size x',
+                 'Compiler.Lft x → size_b.size x')

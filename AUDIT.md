@@ -591,11 +591,21 @@ so future sessions can pick up where the current one stopped.)
       evidence (DECISIONS.md §"Dictionaries chosen by type"). Still open:
       (a) the self-hosting compiler (`cg_compile_constrained_app`,
       `Compiler.gls`) has no type checker and chooses every constraint's
-      instance from the first argument, so it would miscompile the
-      multi-variable cases the bootstrap compiles; no self-host fixture
-      uses them. (b) Instance contexts over more than one type variable
-      are refused, and `Eq Result` / `Show Pair` are used only where
-      their type arguments are one type. (c) Constrained mutual recursion
+      instance from the call's first argument. It now refuses what that
+      rule cannot compile, a let constraining a second type variable or
+      written in any form but `C v =>` (grouped, multi-argument), and
+      every constrained instance (it binds no context and used to read
+      the context as the head, `inst_Eq_a`): the binding is a `PReject`,
+      printed as `!`, so Reaver refuses the output (tests:
+      `test_multi_variable_constraint_refused`,
+      `test_constrained_instance_refused` in
+      `tests/compiler/test_selfhost_tree.py`). Still miscompiled: a
+      one-variable constraint whose variable is not the first argument's
+      type (`Size a => Nat → a → Nat`). (b) An instance context over
+      several type variables needs an applied head (`Eq a, Eq b => Eq
+      (Result a b)`); with a bare head (`Eq Result`) it is refused, and a
+      bare-headed instance at a multi-argument type is used only where
+      the type arguments it fixes are one type. (c) Constrained mutual recursion
       is refused (`_compile_mutual_scc` never passed dictionaries).
       (d) Constrained code in a module with any type error is a codegen
       error (it was compiled by guess before); the error quotes the type

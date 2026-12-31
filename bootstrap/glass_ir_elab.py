@@ -142,11 +142,12 @@ def _dict_map(dl: list, kind: str) -> dict:
     ('ctx', class) for an instance's context (uses through evidence)."""
     out: dict = {m: g.name for g in dl for m in g.method_fqs}
     for g in dl:
+        var = next((t.name for t in g.args if isinstance(t, A.TyVar)), None)
+        out[('dict', g.class_fq, var)] = g.name
         if kind == 'ctx':
-            out[('ctx', g.class_fq)] = g.name
-        else:
-            var = next((t.name for t in g.args if isinstance(t, A.TyVar)), None)
-            out[('dict', g.class_fq, var)] = g.name
+            # An instance context over one variable is found by class
+            # alone; over several (an applied head), by (class, var).
+            out.setdefault(('ctx', g.class_fq), g.name)
     return out
 
 

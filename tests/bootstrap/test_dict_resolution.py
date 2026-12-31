@@ -302,7 +302,7 @@ let oops : Nat = measure 0 0
         build_corpus([('Test', src)])
 
 
-def test_instance_context_over_two_variables_is_refused():
+def test_instance_context_over_two_variables_needs_an_applied_head():
     from bootstrap.codegen import CodegenError
     src = CLASSES + '''\
 type Two a b = | MkTwo a b
@@ -310,8 +310,164 @@ instance Size a, Weight b => Size Two {
   size = λ t → 0
 }
 '''
-    with pytest.raises(CodegenError, match='more than one type variable'):
+    with pytest.raises(CodegenError, match=r'needs a head that names them, '
+                       r'as in Size \(Two a b\)'):
         build(src)
+
+
+# ---------------------------------------------------------------------------
+# Instance contexts over several type variables (an applied head)
+# ---------------------------------------------------------------------------
+
+TWO = CLASSES + '''\
+type Two a b = | Lft a | Rgt b
+let v1 : Two Nat Flag = Lft 0
+let v2 : Two Nat Flag = Rgt On
+let v3 : Two Flag Nat = Lft On
+let v4 : Two Flag Nat = Rgt 0
+'''
+
+
+def test_two_variable_context_takes_each_argument_its_own_dictionary():
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let t1 : Nat = size v1
+let t2 : Nat = size v2
+let t3 : Nat = size v3
+let t4 : Nat = size v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 20, 2, 10]
+
+
+def test_two_variable_context_on_one_class():
+    # Size a and Size b are two dictionaries of one class.
+    src = TWO + '''\
+instance Size a, Size b => Weight (Two a b) {
+  weight = λ t → match t { | Lft x → size x | Rgt y → size y }
+}
+let t1 : Nat = weight v1
+let t2 : Nat = weight v2
+let t3 : Nat = weight v3
+let t4 : Nat = weight v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 2, 2, 1]
+
+
+def test_two_variable_context_from_a_constrained_function():
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let gen : ∀ a b. Size a => Weight b => Two a b → Nat = λ t → size t
+let t2 : Nat = gen v2
+let t4 : Nat = gen v4
+'''
+    assert [value(src, t) for t in ['t2', 't4']] == [20, 10]
+
+
+def test_two_variable_context_with_superclasses():
+    # Big a, Big b expands to Size a, Size b, Big a, Big b.
+    src = TWO + '''\
+class Size a => Big a {
+  big : a → Nat
+}
+instance Big Nat {
+  big = λ n → 100
+}
+instance Big Flag {
+  big = λ f → 200
+}
+instance Big a, Big b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → big y }
+}
+let t1 : Nat = size v1
+let t2 : Nat = size v2
+let t3 : Nat = size v3
+let t4 : Nat = size v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 200, 2, 100]
+
+
+def test_two_variable_context_used_from_another_module():
+    lib = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+'''
+    user = '''use Lib unqualified { Size, size, Two, Lft, Rgt, Flag, On, Off }
+let w1 : Two Flag Nat = Rgt 0
+let w2 : Two Nat Flag = Rgt On
+let t1 : Nat = size w1
+let t2 : Nat = size w2
+'''
+    corpus = build_corpus([('Lib', lib), ('User', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    got = [evaluate(corpus[-1].compiled[f'User.{t}']) for t in ['t1', 't2']]
+    assert got == [10, 20]
+
+
+def test_two_variable_context_at_an_unfixed_argument_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let tt : Nat = size (Lft 0)
+'''
+    with pytest.raises(CodegenError, match='cannot tell which Weight instance'):
+        build(src)
+
+
+def test_instance_body_fixing_a_head_variable_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+let only_nat : Nat → Nat = λ n → n
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → only_nat x | Rgt y → weight y }
+}
+'''
+    with pytest.raises(TypecheckError, match="type variable 'a' is not polymorphic"):
+        _typecheck(src)
+
+
+def test_instance_body_equating_head_variables_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+let both : ∀ c. c → c → Nat = λ p q → 0
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t {
+    | Lft x → match t { | Rgt y → both x y | Lft _ → 0 }
+    | Rgt y → 0
+  }
+}
+'''
+    with pytest.raises(TypecheckError, match="'a' and 'b' are not independent"):
+        _typecheck(src)
+
+
+def test_context_variable_missing_from_the_head_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+instance Size a, Weight c => Size (Two a b) {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(TypecheckError, match="constrains 'c', which its head"):
+        _typecheck(src)
+
+
+def test_applied_head_with_the_wrong_parameter_count_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+type Box a = | MkBox a
+instance Size a => Size (Box a b) {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(TypecheckError, match='takes 1 parameter'):
+        _typecheck(src)
 
 
 def test_instance_assuming_equal_type_arguments_refuses_unequal_ones():

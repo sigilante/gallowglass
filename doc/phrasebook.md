@@ -230,9 +230,10 @@ display 42
 show 42
 ```
 
-An instance context constrains one variable (`Show a => Show Pair`);
-two-variable contexts (`(Show a, Show b) => Show (Pair a b)`) are not
-supported yet.
+An instance context over one variable may use a bare head (`Show a =>
+Show List`); one over several needs an applied head that names them
+(`Show a, Show b => Show (Pair a b)`), and each type argument then takes
+its own dictionary.
 
 ---
 

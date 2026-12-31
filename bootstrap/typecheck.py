@@ -299,6 +299,9 @@ class TypeChecker:
         self.default_errors: dict[str, str] = {}
         # Instance 'M.inst_C_T' -> the fully qualified type of its head.
         self.inst_heads: dict[str, str] = {}
+        # Instance 'M.inst_C_T' with an applied head (`Eq (Result a b)`)
+        # -> {head type variable: the unsolved meta its body is checked at}.
+        self.inst_vars: dict[str, dict[str, Any]] = {}
         # Modules this program `use`s, and short name -> the fq names a
         # `use M { name }` brings in (to resolve instance heads).
         self._used_modules: set[str] = set()
@@ -1667,9 +1670,34 @@ class TypeChecker:
         class_mod = resolved_fq.rsplit('.', 1)[0]
         head = self._instance_head_type(decl)
         head_fq = self._instance_head_fq(decl)
+        base = None
         if head_fq is not None:
             short = head_fq.rsplit('.', 1)[-1]
-            self.inst_heads[f'{prefix}.inst_{decl.class_name}_{short}'] = head_fq
+            base = f'{prefix}.inst_{decl.class_name}_{short}'
+            self.inst_heads[base] = head_fq
+        head_vars = instance_head_vars(decl)
+        if head_vars is not None and head_fq is not None:
+            # An applied head names the type's parameters, so a context
+            # variable is one of them, and the body is checked with each
+            # at its own meta (`_check_instance_vars` keeps them apart).
+            n = self._type_param_count(head_fq)
+            if len(head_vars) != n:
+                raise TypecheckError(
+                    f"instance {decl.class_name}: type {head_fq} takes {n} "
+                    f"parameter(s), but the head gives it {len(head_vars)}",
+                    decl.loc)
+            metas = {v: self.fresh() for v in head_vars}
+            for cname, cargs in decl.constraints:
+                for a in cargs:
+                    if isinstance(a, TyVar) and str(a.name) not in metas:
+                        raise TypecheckError(
+                            f"instance {decl.class_name}: the context "
+                            f"constrains '{a.name}', which its head "
+                            f"does not name", decl.loc)
+            head = TCon(head_fq)
+            for v in head_vars:
+                head = TApp(head, metas[v])
+            self.inst_vars[base] = metas
         for member in decl.members:
             if not isinstance(member, InstanceMember):
                 continue
@@ -1688,6 +1716,27 @@ class TypeChecker:
                 # Method not in class — scope checker would have caught this;
                 # just infer the body to catch internal errors
                 self.infer({}, member.body)
+        if base is not None and base in self.inst_vars:
+            self._check_instance_vars(decl, self.inst_vars[base])
+
+    def _check_instance_vars(self, decl: DeclInst, metas: dict) -> None:
+        """An applied head's variables must stay polymorphic and apart,
+        as a constrained let's do (`_check_constrained_vars`): the context
+        dictionaries are keyed by (class, variable)."""
+        seen: dict[int, str] = {}
+        for var, meta in metas.items():
+            ty = self._zonk(meta)
+            if not isinstance(ty, TMeta):
+                raise TypecheckError(
+                    f"instance {decl.class_name}: type variable '{var}' is "
+                    f"not polymorphic: the body needs it to be "
+                    f"{_pp(ty, self)}", decl.loc)
+            if ty.id in seen:
+                raise TypecheckError(
+                    f"instance {decl.class_name}: type variables "
+                    f"'{seen[ty.id]}' and '{var}' are not independent: the "
+                    f"body needs them to be the same type", decl.loc)
+            seen[ty.id] = var
 
     def _instance_head_fq(self, decl: DeclInst) -> str | None:
         """The fully qualified type an instance head names.  The resolver
@@ -1835,6 +1884,23 @@ def typecheck_with_types(
     return type_env, expr_types
 
 
+def instance_head_vars(decl: DeclInst) -> list[str] | None:
+    """The type variables of an applied instance head, in order
+    (`Eq (Result a b)` gives ['a', 'b']), or None for a bare head
+    (`Eq Result`) or one applied to anything but distinct variables."""
+    if len(decl.type_args) != 1:
+        return None
+    t, names = decl.type_args[0], []
+    while isinstance(t, AstTyApp):
+        if not isinstance(t.arg, TyVar):
+            return None
+        names.insert(0, str(t.arg.name))
+        t = t.fun
+    if not names or len(set(names)) != len(names):
+        return None
+    return names
+
+
 @dataclass
 class Evidence:
     """What codegen needs to choose dictionaries by type (#133).
@@ -1852,6 +1918,8 @@ class Evidence:
         body, for defaults that do not check (they record no evidence).
     inst_heads: instance 'M.inst_C_T' -> the fully qualified type its
         head names (instance names carry only the short name).
+    inst_vars: instance with an applied head (`Eq (Result a b)`) ->
+        {head type variable: the unsolved meta its body was checked at}.
     """
     obligations: dict[int, tuple]
     let_vars: dict[str, dict[str, Any]]
@@ -1859,6 +1927,7 @@ class Evidence:
     class_supers: dict[str, list[str]] = field(default_factory=dict)
     default_errors: dict[str, str] = field(default_factory=dict)
     inst_heads: dict[str, str] = field(default_factory=dict)
+    inst_vars: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def typecheck_with_evidence(
@@ -1920,4 +1989,6 @@ def collect_evidence(tc: TypeChecker,
     own_supers = {k: v for k, v in tc.class_supers.items()
                   if not prior_class_supers or k not in prior_class_supers}
     return Evidence(obligations, let_vars, own_methods, own_supers,
-                    dict(tc.default_errors), dict(tc.inst_heads))
+                    dict(tc.default_errors), dict(tc.inst_heads),
+                    {b: {v: tc._zonk(m) for v, m in sub.items()}
+                     for b, sub in tc.inst_vars.items()})
