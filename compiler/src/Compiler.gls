@@ -624,9 +624,12 @@ type PlanVal =
                                     -- Assembler is Reaver's, dialect 0 only.
   | PReject Nat                     -- a binding the self-host refuses to
                                     -- compile; the Nat says why (1: a
-                                    -- constraint form it cannot resolve,
-                                    -- see extract_constraints_go).  Made
-                                    -- only by cg_compile_constrained_let.
+                                    -- constraint form or constrained
+                                    -- instance it cannot compile; see
+                                    -- extract_constraints_go and
+                                    -- parse_inst_refused).  Made by
+                                    -- cg_compile_constrained_let and
+                                    -- cg_compile_inst_members.
                                     -- The emitters print '!' for it, so
                                     -- Reaver refuses the output, and the
                                     -- tree gate has no tree for it.  The
@@ -3108,6 +3111,10 @@ let extract_constraints_go : List Token → List Nat → List Nat → List Nat
               | 0 →
                   match (tok_is toks TkEqual) {
                     | 0 →
+                      -- A contract clause (``| pre …``) ends the
+                      -- constraints; a ``=>`` in it is not one.
+                      match (tok_is toks TkBar) {
+                       | 0 →
                         match (tok_is toks TkFatArrow) {
                           | 0 →
                               match (tok_eat_ident toks) {
@@ -3121,6 +3128,13 @@ let extract_constraints_go : List Token → List Nat → List Nat → List Nat
                                                       match (tok_is r2 TkFatArrow) {
                                                         | 0 → extract_constraints_go (tok_tail toks) acc vars
                                                         | _ →
+                                                          -- ``C a b =>`` ends in ``a b =>``:
+                                                          -- a "class" that is not
+                                                          -- PascalCase is a multi-
+                                                          -- argument constraint.
+                                                          match (is_upper_first_byte class_n) {
+                                                           | 0 → Cons 0 Nil
+                                                           | _ →
                                                             match vars {
                                                               | Nil →
                                                                   extract_constraints_go
@@ -3137,6 +3151,7 @@ let extract_constraints_go : List Token → List Nat → List Nat → List Nat
                                                                           vars
                                                                   }
                                                             }
+                                                          }
                                                       }
                                                   | _ → extract_constraints_go (tok_tail toks) acc vars
                                                 }
@@ -3146,6 +3161,8 @@ let extract_constraints_go : List Token → List Nat → List Nat → List Nat
                               }
                           | _ → Cons 0 Nil
                         }
+                       | _ → reverse acc
+                      }
                     | _ → reverse acc
                   }
               | _ → reverse acc

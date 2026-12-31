@@ -258,6 +258,9 @@ _REFUSED = {
     "grouped constraints":
         _CLS2 + 'let gg : ∀ a b. (MyEq a, MyOrd b) => a → b → Nat\n'
                 '  = λ x y → my_lt y y\n',
+    "multi-argument":
+        'class Rel a b {\n  rel : a → b → Nat\n}\n'
+        'let ma : ∀ a b. Rel a b => a → b → Nat\n  = λ x y → rel x y\n',
     "grouped, one variable":
         _CLS2 + 'let g1 : ∀ a. (MyEq a, MyOrd a) => a → a → Nat\n'
                 '  = λ x y → my_lt x y\n',
@@ -329,3 +332,9 @@ def test_one_variable_constraints_still_compile(dialect):
     src = _CLS2 + ('let both : ∀ a. MyEq a => MyOrd a => a → a → Nat\n'
                    '  = λ x y → my_lt x y\n')
     assert _raw_bindings(src, dialect)["Compiler.both"] == "PLaw"
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_fat_arrow_in_a_contract_is_not_a_constraint(dialect):
+    src = 'let ff : Nat → Nat\n  | pre Proven (True => True)\n  = λ x → x\n'
+    assert _raw_bindings(src, dialect)["Compiler.ff"] == "PLaw"
