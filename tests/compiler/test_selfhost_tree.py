@@ -138,7 +138,8 @@ def _n(v) -> int:
 
 
 # PlanVal constructor tags, in the order of `type PlanVal` in Compiler.gls.
-_PLANVAL = ["PNat", "PApp", "PLaw", "PPin", "PNamed", "PMutual", "PConstrained", "POpTag", "PPrim"]
+_PLANVAL = ["PNat", "PApp", "PLaw", "PPin", "PNamed", "PMutual", "PConstrained", "POpTag", "PPrim",
+            "PReject"]
 _TAG = {name: i for i, name in enumerate(_PLANVAL)}
 _SPACES = {66: False, 82: True}       # op space -> rplan
 
@@ -234,3 +235,97 @@ def test_gate_detects_a_difference(dialect):
     assert gls
     assert gls != python_trees("let mm = λ n → match n { | 0 → 1 | _ → 3 }", DIALECTS[dialect])
     assert gls == python_trees("let mm = λ n → match n { | 0 → 1 | _ → 2 }", DIALECTS[dialect])
+
+
+# --- Constraint forms the self-host refuses (AUDIT.md D14a) -------------
+#
+# The self-host has no type checker and picks every constraint's instance
+# from the call's first argument, so it cannot compile what the bootstrap
+# compiles by type evidence when more than one type variable is
+# constrained.  It refuses such a let: the binding is a ``PReject`` (which
+# both emitters print as ``!``) instead of a law.
+
+_CLS2 = ('class MyEq a {\n  my_eq : a → a → Nat\n}\n'
+         'class MyOrd a {\n  my_lt : a → a → Nat\n}\n')
+
+_REFUSED = {
+    "two variables, one class":
+        _CLS2 + 'let both : ∀ a b. MyEq a => MyEq b => a → b → Nat\n'
+                '  = λ x y → my_eq y y\n',
+    "two variables, two classes":
+        _CLS2 + 'let w2 : ∀ a b. MyEq a => MyOrd b => a → b → Nat\n'
+                '  = λ x y → my_lt y y\n',
+    "grouped constraints":
+        _CLS2 + 'let gg : ∀ a b. (MyEq a, MyOrd b) => a → b → Nat\n'
+                '  = λ x y → my_lt y y\n',
+    "grouped, one variable":
+        _CLS2 + 'let g1 : ∀ a. (MyEq a, MyOrd a) => a → a → Nat\n'
+                '  = λ x y → my_lt x y\n',
+}
+
+
+def _raw_bindings(src: str, dialect: int = 0) -> dict[str, str]:
+    """The self-host's bindings for ``src`` as name -> PlanVal constructor."""
+    bc = compile_module_bplan()
+    toks = A(A(A(A(bc["Compiler.lex"], _bytes(src)), N(0)), N(1)), N(1))
+    rt = A(bc["Compiler.collect_record_types"], toks)
+    decls = A(A(bc["Compiler.parse_program"], rt), toks)
+    decls = A(A(bc["Compiler.resolve_program"], decls), N(NN_COMPILER))
+    out = A(A(A(bc["Compiler.compile_program_in"], N(dialect)), decls), N(NN_COMPILER))
+    found = {}
+    for pair in _gls_list(out):
+        _, (name, val) = _spine(pair)
+        head, _ = _spine(val)
+        found[_name(_n(name))] = _PLANVAL[_n(head)]
+    return found
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+@pytest.mark.parametrize("case", list(_REFUSED))
+def test_multi_variable_constraint_refused(dialect, case):
+    src = _REFUSED[case]
+    let_name = src.split("let ", 1)[1].split(" ", 1)[0]
+    assert _raw_bindings(src, dialect)[f"Compiler.{let_name}"] == "PReject"
+
+
+_REFUSED_INSTANCES = {
+    "applied head, two variables":
+        _CLS2 + 'type Two a b = | Lft a | Rgt b\n'
+                'instance MyEq a, MyEq b => MyEq (Two a b) {\n  my_eq = λ x y → 1\n}\n',
+    "applied head, one variable":
+        _CLS2 + 'type Box a = | MkBox a\n'
+                'instance MyEq a => MyEq (Box a) {\n  my_eq = λ x y → 1\n}\n',
+    "bare head":
+        _CLS2 + 'type Box a = | MkBox a\n'
+                'instance MyEq a => MyEq Box {\n  my_eq = λ x y → 1\n}\n',
+}
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+@pytest.mark.parametrize("case", list(_REFUSED_INSTANCES))
+def test_constrained_instance_refused(dialect, case):
+    """The self-host binds no instance context, so it refuses any
+    constrained instance; it used to read the context as the head
+    (``inst_MyEq_a``) and compile the body by guess."""
+    got = _raw_bindings(_REFUSED_INSTANCES[case], dialect)
+    inst = [k for k in got if ".inst_" in k]
+    assert inst and all(got[k] == "PReject" for k in inst), got
+    assert "Compiler.inst_MyEq_a" not in got
+    head = "Two" if "Two" in case or "two" in case else "Box"
+    assert f"Compiler.inst_MyEq_{head}" in got
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_unconstrained_instance_still_compiles(dialect):
+    got = _raw_bindings(_CLS2 + 'instance MyEq Nat {\n  my_eq = λ x y → 1\n}\n'
+                        'let after = 5\n', dialect)
+    assert got["Compiler.inst_MyEq_Nat_my_eq"] == "PLaw"
+    assert got["Compiler.after"] == "PNat"
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_one_variable_constraints_still_compile(dialect):
+    """Two classes on one variable is still the supported form."""
+    src = _CLS2 + ('let both : ∀ a. MyEq a => MyOrd a => a → a → Nat\n'
+                   '  = λ x y → my_lt x y\n')
+    assert _raw_bindings(src, dialect)["Compiler.both"] == "PLaw"
