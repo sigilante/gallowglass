@@ -922,14 +922,30 @@ for two things) stays open.
 
 ### What is still guessed or refused
 
-- Instance bodies keep binding their context by method name, one per
-  class, so an instance context may constrain only one type variable, and
-  a constrained instance at a multi-argument type (`Eq Result`) is used
-  only where the arguments the program fixes are one type.  Two-variable contexts need
-  applied instance heads (`Eq (Result a b)`) and are refused.
+- An instance context over one type variable is bound by method name, one
+  dictionary per class, as before.  One over several needs an applied
+  head that names them (`Eq a, Eq b => Eq (Result a b)`): the type
+  checker checks the body with each head variable at its own type and
+  keeps them apart, as for a constrained let (`Evidence.inst_vars`);
+  codegen binds the context per (class, variable) and takes every
+  dictionary in the body from the evidence; a use site gives each context
+  variable the dictionary of the type argument in its position, and an
+  argument the program leaves unfixed is an error, not a guess.  A bare
+  head (`Eq Result`) cannot say which argument a variable is, so a
+  several-variable context there is refused, and a bare-headed instance
+  at a multi-argument type is used only where the arguments the program
+  fixes are one type.  Two checks are new for every applied head, with or
+  without a context: it must give its type as many parameters as the
+  type declares, and the body must keep them polymorphic and apart
+  (`instance Size (Box a)` whose body needs `a` to be `Nat` is a type
+  error).  Inside an instance with an applied head, a method use at a
+  variable its context does not constrain is an error, not the by-name
+  binding of another variable's dictionary.
 - Class defaults were never type-checked.  They are now, so their calls
-  carry evidence, but a default that does not check (Core.Nat's match a
-  `Bool` against `0`) is tolerated and records none.
+  carry evidence; a default that does not check is tolerated and records
+  none, which is a codegen error where an instance needs that evidence.
+  The prelude's defaults all check (Core.Nat's matched a `Bool` against
+  `0`; they now match `False`).
 - Constrained mutual recursion is refused: the shared-row encoding
   (`_compile_mutual_scc`) never passed dictionaries.
 - Inside a constrained instance, a call of its own method at its own type
@@ -947,10 +963,75 @@ for two things) stays open.
   `use … { T }` imports, the one known type of that name) and records
   each instance's head type (`Evidence.inst_heads`); an orphan instance
   for another module's same-named type is not taken.
+- An instance head applied to particular types (`Size (Two Nat Flag)`,
+  `Size (Two a a)`) is refused: it was keyed by `Two` alone and taken at
+  every `Two`.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
-  has no type checker and keeps the first-argument rule, so it would
-  miscompile the multi-variable cases the bootstrap now compiles.  No
-  self-host fixture uses them; the bootstrap is the reference.
+  has no type checker and keeps the first-argument rule.  It refuses
+  much of what the rule cannot compile rather than guess: a let
+  constraining a second type variable, a constraint form other than
+  `C v =>`, any constrained instance or instance at an applied head, and
+  a call whose first argument's type it cannot read.  A refused binding is a `PReject`, which both
+  emitters print as `!`, the self-host's way of failing loud without an
+  error channel.  A one-variable constraint whose variable is not the
+  first argument's type is still compiled by the rule when the first
+  argument is a literal or constructor (AUDIT.md D14a).
+  No self-host fixture uses any of these; the bootstrap is the
+  reference.
+
+### Prelude: Result and Pair take a dictionary per field (PinId change)
+
+`Eq`, `Show` and `Debug` of `Core.Result.Result` and `Show` and `Debug` of
+`Core.Pair.Pair` were written with one-variable contexts and bare heads
+(`Eq a => Eq Result`), so both fields shared the one dictionary and a use
+at `Result Nat Text` was refused.  They now have two-variable contexts on
+applied heads (`Eq a, Eq b => Eq (Result a b)`), so `show (MkPair "a" 1)`
+gives `("a", 1)`.
+
+This changes PLAN.  Each instance's method laws take one more dictionary
+parameter per method of the class, so 10 prelude values change PinId on
+both dialects: `inst_Eq_Result_eq`, `inst_Eq_Result_neq`,
+`inst_Show_Result{,_show}`, `inst_Debug_Result{,_debug}`,
+`inst_Show_Pair{,_show}`, `inst_Debug_Pair{,_debug}`.  No other prelude
+value refers to them, and the G3 fixtures and the Glass IR review module
+are unchanged.  Source that uses these instances changes too, in two
+ways: a use passes two dictionaries, and a use where the program never
+fixes one of the type arguments (`eq (Ok 1) (Ok 1)`, where the `Err` type
+is open) is now an error asking for an annotation; it used to borrow the
+other argument's dictionary.  Like v1.0.1's, the change is a release
+note rather than a silent one.
+
+### Class defaults inside constrained instances (PinId change)
+
+A class default is written at the class variable (`neq = λ a b → match
+(eq a b) …`), so its `eq` means the instance's own `eq` at the instance's
+type.  Inside a constrained instance it compiled to the context's method
+by name: `neq` on `Option` and `List` applied the element's `eq` to the
+whole values, and on the upgraded `Result` (no by-name binding) it
+returned an unapplied law.  Codegen now compiles a default's own-class
+method, where its type is the class variable, as the instance's method
+global applied to the instance's context dictionaries
+(`_default_self_ref`), and only where the default's evidence says the
+use is at the class variable: a use at a fixed type (`one 0`) is an
+ordinary instance choice.  The evidence of a default body is recorded by
+the module that declares the class and passed to downstream compilers
+with the class defaults (`_default_obligations`); a default that records
+none (it does not type-check) is a codegen error inside a constrained
+instance rather than a guess, except when explicit Glass IR is
+recompiled, where the module round trip's PLAN comparison checks the
+choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
+and so never type-checked; they now match `False`, which compiles to the
+same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
+three prelude values change PinId on both dialects:
+`Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`, and
+`Core.Result.inst_Eq_Result_neq` (again; it is one of the ten above), so
+12 prelude values in all differ from master e385421, measured by a hash
+of each compiled value's structure on both dialects.  The PinIds the MCP
+server publishes for the prelude move for 13: those 12 and
+`Core.Text.show_nat_rev`, whose compiled value is unchanged but whose
+seed bytes depend on Python object sharing (AUDIT.md D16).  A non-default method calling its own
+method at its own type in a constrained instance is still refused
+(AUDIT.md D14e).
 
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 

@@ -15,17 +15,17 @@ external mod Core.PLAN {
 -- Eq: structural equality
 class Eq a {
   eq  : a → a → Bool
-  neq : a → a → Bool = λ a b → match (eq a b) { | 0 → True | _ → False }
+  neq : a → a → Bool = λ a b → match (eq a b) { | False → True | _ → False }
 }
 
 -- Ord: total ordering (Eq superclass for completeness)
 class Eq a => Ord a {
   lt  : a → a → Bool
-  lte : a → a → Bool = λ a b → match (lt b a) { | 0 → True | _ → False }
+  lte : a → a → Bool = λ a b → match (lt b a) { | False → True | _ → False }
   gt  : a → a → Bool = λ a b → lt b a
-  gte : a → a → Bool = λ a b → match (lt a b) { | 0 → True | _ → False }
-  min : a → a → a = λ a b → match (lt a b) { | 0 → b | _ → a }
-  max : a → a → a = λ a b → match (lt a b) { | 0 → a | _ → b }
+  gte : a → a → Bool = λ a b → match (lt a b) { | False → True | _ → False }
+  min : a → a → a = λ a b → match (lt a b) { | False → b | _ → a }
+  max : a → a → a = λ a b → match (lt a b) { | False → a | _ → b }
 }
 
 -- Add: additive monoid operation

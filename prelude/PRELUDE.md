@@ -71,10 +71,10 @@ Core.Combinators    (no deps)
 | Core.Nat         | 11       | 8                | 21             | Arithmetic, comparison. Eq, Ord, Add classes + instances |
 | Core.Bool        | 6        | 4                | 8              | Logical ops. Eq Bool, Ord Bool instances |
 | Core.Text        | 12       | 10               | 25             | Text ops. Show, Debug classes + instances |
-| Core.Pair        | 5        | 0                | 6              | fst, snd, map_fst, map_snd, swap |
+| Core.Pair        | 5        | 0                | 6              | fst, snd, map_fst, map_snd, swap. Show, Debug instances |
 | Core.Option      | 5        | 6                | 13             | Option type. Eq, Show, Debug instances |
 | Core.List        | 12       | 6                | 20             | List ops. Eq, Show, Debug instances |
-| Core.Result      | 7        | 2                | 11             | Result type. Eq instance |
+| Core.Result      | 7        | 2                | 11             | Result type. Eq, Show, Debug instances |
 
 **Total: 65 let definitions, 112 compiled definitions, 111 pins.**
 
@@ -85,8 +85,8 @@ Core.Combinators    (no deps)
 | `Eq a`    | `eq`, `neq` (default)                    | Nat, Bool, Text, Option, List, Result |
 | `Ord a`   | `lt`, `lte`, `gt`, `gte`, `min`, `max`   | Nat, Bool                          |
 | `Add a`   | `add`                                    | Nat, Text                          |
-| `Show a`  | `show`                                   | Nat, Bool, Option, List            |
-| `Debug a` | `debug`                                  | Nat, Bool, Option, List            |
+| `Show a`  | `show`                                   | Nat, Bool, Text, Option, List, Pair, Result |
+| `Debug a` | `debug`                                  | Nat, Bool, Option, List, Pair, Result |
 
 ---
 

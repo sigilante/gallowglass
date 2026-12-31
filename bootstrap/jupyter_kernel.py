@@ -631,6 +631,7 @@ class GallowglassEvaluator:
             evidence=getattr(self, '_evidence', None),
             pre_constrained=self.prelude.constrained,
             pre_inst_contexts=self.prelude.inst_contexts,
+            pre_default_obligations=self.prelude.default_obligations,
         )
         compiled = compiler.compile(resolved)
         return compiler, compiled

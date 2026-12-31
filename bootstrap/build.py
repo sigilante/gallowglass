@@ -200,7 +200,9 @@ def build_modules(
         pre_con_info: dict = {}
         pre_constrained: dict = {}
         pre_inst_contexts: dict = {}
+        pre_default_obligations: dict = {}
         for prev_compiler in module_compilers.values():
+            pre_default_obligations.update(prev_compiler._default_obligations)
             pre_class_defaults.update(prev_compiler._class_defaults)
             pre_constrained.update(prev_compiler._constrained_vars)
             pre_inst_contexts.update(prev_compiler._inst_contexts)
@@ -245,7 +247,8 @@ def build_modules(
                             evidence=evidence,
                             pre_constrained=pre_constrained,
                             pre_inst_contexts=pre_inst_contexts,
-                            no_evidence_reason=no_evidence_reason)
+                            no_evidence_reason=no_evidence_reason,
+                            pre_default_obligations=pre_default_obligations)
         compiled = compiler.compile(resolved)
         module_compilers[module_name] = compiler
 

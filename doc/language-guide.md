@@ -263,9 +263,9 @@ let neq : Eq a => a -> a -> Bool = λ x y ->
 The compiler inserts an implicit dictionary parameter for each constraint. At
 call sites, the type checker resolves each dictionary from the types the
 function is used at, so constrained code must type-check. Each constraint
-names one type variable; an instance context constrains only one
-(`Eq a => Eq List`), and constrained functions cannot be mutually recursive
-yet (AUDIT.md D14).
+names one type variable. An instance context over several variables needs
+an applied head that names them (`Show a, Show b => Show (Pair a b)`), and
+constrained functions cannot be mutually recursive yet (AUDIT.md D14).
 
 ### Prelude Type Classes
 
@@ -274,8 +274,8 @@ yet (AUDIT.md D14).
 | `Eq a`    | `eq`, `neq`          | Nat, Bool, Text, Option, List, Result  |
 | `Ord a`   | `lt`, `lte`, `gt`, `gte`, `min`, `max` | Nat, Bool     |
 | `Add a`   | `add`                | Nat, Text                              |
-| `Show a`  | `show`               | Nat, Bool, Option, List                |
-| `Debug a` | `debug`              | Nat, Bool, Option, List                |
+| `Show a`  | `show`               | Nat, Bool, Text, Option, List, Pair, Result |
+| `Debug a` | `debug`              | Nat, Bool, Option, List, Pair, Result  |
 
 `Show` is for users; `Debug` is for developers. They are distinct classes
 and must never be conflated.
@@ -430,6 +430,7 @@ Instance: `Eq Bool`, `Ord Bool`.
 `Show Nat`, `Show Bool`, `Debug Nat`, `Debug Bool`, `Eq Text`, `Add Text`.
 
 **Core.Pair** (5 definitions): `fst`, `snd`, `map_fst`, `map_snd`, `swap`.
+Instances: `Show (Pair a b)`, `Debug (Pair a b)`.
 
 **Core.Option** (5 definitions): `is_none`, `is_some`, `with_default`,
 `map_option`, `bind_option`. Instances: `Eq Option`, `Show Option`, `Debug Option`.
@@ -439,7 +440,8 @@ Instance: `Eq Bool`, `Ord Bool`.
 Instances: `Eq List`, `Show List`, `Debug List`.
 
 **Core.Result** (7 definitions): `is_ok`, `is_err`, `unwrap`, `unwrap_err`,
-`map_ok`, `map_err`, `bind_result`. Instance: `Eq Result`.
+`map_ok`, `map_err`, `bind_result`. Instances: `Eq`, `Show` and `Debug`
+of `Result a b`, each taking a dictionary for `a` and one for `b`.
 
 ---
 

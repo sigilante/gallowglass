@@ -219,7 +219,8 @@ instance Eq a => Eq (List a) {
 ```
 
 Constraint syntax: `Eq a =>`, one per `=>` or grouped as
-`(Eq a, Show b) =>`; each names one type variable. The type checker
+`(Eq a, Show b) =>` in a type; an instance context is written ungrouped,
+`Eq a, Show b =>`. Each constraint names one type variable. The type checker
 chooses every dictionary, so a function may constrain several
 variables, even with one class (`Size a => Size b =>`), and a class
 method can be called directly at a known type:
@@ -230,9 +231,10 @@ display 42
 show 42
 ```
 
-An instance context constrains one variable (`Show a => Show Pair`);
-two-variable contexts (`(Show a, Show b) => Show (Pair a b)`) are not
-supported yet.
+An instance context over one variable may use a bare head (`Show a =>
+Show List`); one over several needs an applied head that names them
+(`Show a, Show b => Show (Pair a b)`), and each type argument then takes
+its own dictionary.
 
 ---
 
@@ -307,7 +309,6 @@ definition with its pin hash and dep list.
 ## Things the bootstrap does *not* yet support
 
 - Self-recursive top-level `let` — use `fix`.
-- Dual-class constraints `(C a, D a) =>` — single class only.
 - Class-method dispatch at bare call sites — wrap in a constrained let.
 - `Show a => Show List` instances fully reducing — type-driven
   renderer in the Jupyter kernel papers over this.

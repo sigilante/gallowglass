@@ -42,20 +42,16 @@ let swap : ∀ a b. Pair a b → Pair b a
     | MkPair x y → MkPair y x
   }
 
--- Show / Debug instances assume the pair's two components share the
--- same type, mirroring `instance Eq a => Eq Result`. The bootstrap
--- doesn't yet support two-variable instance contexts
--- (`Show a, Show b =>`) and refuses a use at unequal types (#133).
--- For asymmetric pairs (e.g. `Pair Text Nat`), users can render via
--- `text_concat` directly until that lands.
+-- Show / Debug render each component with its own dictionary, so
+-- `Pair Text Nat` renders as `("a", 1)`.
 
-instance Show a => Show Pair {
+instance Show a, Show b => Show (Pair a b) {
   show = λ p → match p {
     | MkPair x y → text_concat "(" (text_concat (show x) (text_concat ", " (text_concat (show y) ")")))
   }
 }
 
-instance Debug a => Debug Pair {
+instance Debug a, Debug b => Debug (Pair a b) {
   debug = λ p → match p {
     | MkPair x y → text_concat "MkPair " (text_concat (debug x) (text_concat " " (debug y)))
   }

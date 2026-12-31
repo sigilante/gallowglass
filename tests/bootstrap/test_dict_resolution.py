@@ -251,16 +251,24 @@ instance Q Nat {
     assert evaluate(apply(compiled['Test.inst_Q_Nat_extra'], 5)) == 2
 
 
-def test_instance_context_with_unsolved_type_arguments():
+def test_prelude_result_needs_both_type_arguments_fixed():
+    # Eq (Result a b) takes Eq a and Eq b; `Ok 1` leaves b open, so the
+    # program must fix it (it used to borrow a's dictionary).
+    from bootstrap.codegen import CodegenError
     src = '''\
 use Core.Nat unqualified { Eq, eq }
 use Core.Result unqualified { Result, Ok, Err }
 let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
-let t1 : Bool = same (Ok 1) (Ok 1)
-let t2 : Bool = same (Ok 1) (Ok 2)
+let o1 : Result Nat Nat = Ok 1
+let o2 : Result Nat Nat = Ok 2
+let t1 : Bool = same o1 o1
+let t2 : Bool = same o1 o2
 '''
     assert value(src, 't1', prelude=True) == 1
     assert value(src, 't2', prelude=True) == 0
+    open_b = src.replace('let t2 : Bool = same o1 o2', 'let t3 : Bool = same (Ok 1) (Ok 1)')
+    with pytest.raises(CodegenError, match='cannot tell which Eq instance'):
+        build(open_b, prelude=True)
 
 
 def _typecheck(src):
@@ -302,7 +310,7 @@ let oops : Nat = measure 0 0
         build_corpus([('Test', src)])
 
 
-def test_instance_context_over_two_variables_is_refused():
+def test_instance_context_over_two_variables_needs_an_applied_head():
     from bootstrap.codegen import CodegenError
     src = CLASSES + '''\
 type Two a b = | MkTwo a b
@@ -310,20 +318,227 @@ instance Size a, Weight b => Size Two {
   size = λ t → 0
 }
 '''
-    with pytest.raises(CodegenError, match='more than one type variable'):
+    with pytest.raises(CodegenError, match=r'needs a head that names them, '
+                       r'as in Size \(Two a b\)'):
         build(src)
+
+
+# ---------------------------------------------------------------------------
+# Instance contexts over several type variables (an applied head)
+# ---------------------------------------------------------------------------
+
+TWO = CLASSES + '''\
+type Two a b = | Lft a | Rgt b
+let v1 : Two Nat Flag = Lft 0
+let v2 : Two Nat Flag = Rgt On
+let v3 : Two Flag Nat = Lft On
+let v4 : Two Flag Nat = Rgt 0
+'''
+
+
+def test_two_variable_context_takes_each_argument_its_own_dictionary():
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let t1 : Nat = size v1
+let t2 : Nat = size v2
+let t3 : Nat = size v3
+let t4 : Nat = size v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 20, 2, 10]
+
+
+def test_two_variable_context_on_one_class():
+    # Size a and Size b are two dictionaries of one class.
+    src = TWO + '''\
+instance Size a, Size b => Weight (Two a b) {
+  weight = λ t → match t { | Lft x → size x | Rgt y → size y }
+}
+let t1 : Nat = weight v1
+let t2 : Nat = weight v2
+let t3 : Nat = weight v3
+let t4 : Nat = weight v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 2, 2, 1]
+
+
+def test_two_variable_context_from_a_constrained_function():
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let gen : ∀ a b. Size a => Weight b => Two a b → Nat = λ t → size t
+let t2 : Nat = gen v2
+let t4 : Nat = gen v4
+'''
+    assert [value(src, t) for t in ['t2', 't4']] == [20, 10]
+
+
+def test_two_variable_context_with_superclasses():
+    # Big a, Big b expands to Size a, Size b, Big a, Big b.
+    src = TWO + '''\
+class Size a => Big a {
+  big : a → Nat
+}
+instance Big Nat {
+  big = λ n → 100
+}
+instance Big Flag {
+  big = λ f → 200
+}
+instance Big a, Big b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → big y }
+}
+let t1 : Nat = size v1
+let t2 : Nat = size v2
+let t3 : Nat = size v3
+let t4 : Nat = size v4
+'''
+    assert [value(src, t) for t in ['t1', 't2', 't3', 't4']] == [1, 200, 2, 100]
+
+
+def test_two_variable_context_used_from_another_module():
+    lib = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+'''
+    user = '''use Lib unqualified { Size, size, Two, Lft, Rgt, Flag, On, Off }
+let w1 : Two Flag Nat = Rgt 0
+let w2 : Two Nat Flag = Rgt On
+let t1 : Nat = size w1
+let t2 : Nat = size w2
+'''
+    corpus = build_corpus([('Lib', lib), ('User', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    got = [evaluate(corpus[-1].compiled[f'User.{t}']) for t in ['t1', 't2']]
+    assert got == [10, 20]
+
+
+def test_two_variable_context_at_an_unfixed_argument_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = TWO + '''\
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → weight y }
+}
+let tt : Nat = size (Lft 0)
+'''
+    with pytest.raises(CodegenError, match='cannot tell which Weight instance'):
+        build(src)
+
+
+def test_instance_body_fixing_a_head_variable_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+let only_nat : Nat → Nat = λ n → n
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t { | Lft x → only_nat x | Rgt y → weight y }
+}
+'''
+    with pytest.raises(TypecheckError, match="type variable 'a' is not polymorphic"):
+        _typecheck(src)
+
+
+def test_instance_body_equating_head_variables_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+let both : ∀ c. c → c → Nat = λ p q → 0
+instance Size a, Weight b => Size (Two a b) {
+  size = λ t → match t {
+    | Lft x → match t { | Rgt y → both x y | Lft _ → 0 }
+    | Rgt y → 0
+  }
+}
+'''
+    with pytest.raises(TypecheckError, match="'a' and 'b' are not independent"):
+        _typecheck(src)
+
+
+def test_applied_head_use_at_an_unconstrained_variable_is_refused():
+    # A one-variable context on an applied head: the use at b must not
+    # borrow a's dictionary (it gave Size Nat for Rgt On).
+    from bootstrap.codegen import CodegenError
+    src = TWO + '''\
+instance Size a => Size (Two a b) {
+  size = λ t → match t { | Lft x → size x | Rgt y → size y }
+}
+'''
+    with pytest.raises(CodegenError, match='needs Size b, which the instance '
+                       'context does not give'):
+        build(src)
+    ok = src.replace('| Rgt y → size y', '| Rgt y → 7') + 'let t3 : Nat = size v3\n'
+    assert value(ok, 't3') == 2
+
+
+def test_context_variable_missing_from_the_head_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+instance Size a, Weight c => Size (Two a b) {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(TypecheckError, match="constrains 'c', which its head"):
+        _typecheck(src)
+
+
+def test_applied_head_with_the_wrong_parameter_count_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = TWO + '''\
+type Box a = | MkBox a
+instance Size a => Size (Box a b) {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(TypecheckError, match='takes 1 parameter'):
+        _typecheck(src)
 
 
 def test_instance_assuming_equal_type_arguments_refuses_unequal_ones():
     from bootstrap.codegen import CodegenError
     src = '''\
 use Core.Nat unqualified { Eq, eq }
-use Core.Result unqualified { Result, Ok, Err }
+type Two a b = | Lft a | Rgt b
+instance Eq a => Eq Two {
+  eq = λ p q → match p { | Lft x → match q { | Lft y → eq x y | Rgt _ → False }
+                       | Rgt x → match q { | Rgt y → eq x y | Lft _ → False } }
+}
 let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
-let tt : Bool = same (Ok 1) (Err "x")
+let vv : Two Nat Bool = Lft 1
+let tt : Bool = same vv vv
 '''
     with pytest.raises(CodegenError, match='assumes its type arguments are one type'):
         build(src, prelude=True)
+
+
+def test_prelude_result_and_pair_take_a_dictionary_per_field():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Text unqualified { Show, show, Debug, debug }
+use Core.Result unqualified { Result, Ok, Err }
+use Core.Pair unqualified { Pair, MkPair }
+let r1 : Result Nat Text = Ok 1
+let r2 : Result Nat Text = Err "x"
+let r3 : Result Nat Text = Err "x"
+let e1 : Bool = eq r1 r2
+let e2 : Bool = eq r2 r3
+let e3 : Bool = eq r1 r1
+let pp : Pair Text Nat = MkPair "a" 1
+let s1 : Text = show pp
+let s2 : Text = show r2
+let pb : Pair Nat Bool = MkPair 1 True
+let s3 : Text = debug pb
+'''
+    from bootstrap.value_render import _decode_text
+    from dev.harness.eval import register_prelude_jets
+    corpus = build_corpus(prelude_sources() + [('Test', src)])
+    assert all(mb.type_env is not None for mb in corpus)
+    register_prelude_jets({k: v for mb in corpus for k, v in mb.compiled.items()})
+    got = {n: evaluate(corpus[-1].compiled[f'Test.{n}'])
+           for n in ['e1', 'e2', 'e3', 's1', 's2', 's3']}
+    assert [got[n] for n in ['e1', 'e2', 'e3']] == [0, 1, 1]
+    assert [_decode_text(got[n]) for n in ['s1', 's2', 's3']] == [
+        '("a", 1)', 'Err("x")', 'MkPair 1 True']
 
 
 def test_compile_program_alone_resolves_a_bare_method_call():
@@ -611,3 +826,154 @@ let t1 : Nat = size On
 '''
     with pytest.raises(CodegenError, match='no instance Size Flag'):
         build_corpus([('A', _A), ('B', _B), ('E', broken), ('C', user)])
+
+
+def test_unconstrained_applied_head_must_stay_polymorphic():
+    from bootstrap.typecheck import TypecheckError
+    src = CLASSES + '''\
+let only_nat : Nat → Nat = λ n → n
+type Box a = | MkBox a
+instance Size (Box a) {
+  size = λ b → match b { | MkBox x → only_nat x }
+}
+'''
+    with pytest.raises(TypecheckError, match="type variable 'a' is not polymorphic"):
+        _typecheck(src)
+
+
+# ---------------------------------------------------------------------------
+# Class defaults inside instances (a default's own-class method is the
+# instance's own method at the instance's type)
+# ---------------------------------------------------------------------------
+
+TWICE = '''\
+class Twice a {
+  one : a → Nat
+  again : a → Nat = λ x → one x
+}
+instance Twice Nat {
+  one = λ n → 3
+}
+'''
+
+TWO_TWICE = '''\
+type Two a b = | Lft a | Rgt b
+instance Twice a, Twice b => Twice (Two a b) {
+  one = λ t → match t { | Lft x → one x | Rgt y → 7 }
+}
+let vv : Two Nat Nat = Rgt 0
+let vl : Two Nat Nat = Lft 0
+let ra : Nat = again vv
+let rl : Nat = again vl
+'''
+
+
+def test_default_in_a_two_variable_instance():
+    assert [value(TWICE + TWO_TWICE, n) for n in ['ra', 'rl']] == [7, 3]
+
+
+def test_default_in_a_two_variable_instance_of_an_imported_class():
+    user = 'use Cc unqualified { Twice, one, again }\n' + TWO_TWICE
+    corpus = build_corpus([('Cc', TWICE), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert [evaluate(corpus[-1].compiled[f'Test.{n}']) for n in ['ra', 'rl']] == [7, 3]
+
+
+def test_default_in_a_one_variable_instance():
+    src = TWICE + '''\
+type Box a = | MkBox a
+instance Twice a => Twice Box {
+  one = λ b → match b { | MkBox x → 7 }
+}
+let bb : Box Nat = MkBox 0
+let rb : Nat = again bb
+'''
+    assert value(src, 'rb') == 7
+
+
+def test_default_in_an_unconstrained_applied_head():
+    src = TWICE + '''\
+type Two a b = | Lft a | Rgt b
+instance Twice (Two a b) {
+  one = λ t → 7
+}
+let vv : Two Nat Nat = Rgt 0
+let ra : Nat = again vv
+'''
+    assert value(src, 'ra') == 7
+
+
+def test_prelude_neq_on_constrained_instances():
+    # neq's default calls eq at the instance's own type; it used to take
+    # the element's eq (Option, List) or the bare law (Result).
+    src = '''use Core.Nat unqualified { Eq, eq, neq }
+use Core.Option unqualified { Option, Some, None }
+use Core.List unqualified { List, Nil, Cons }
+use Core.Result unqualified { Result, Ok, Err }
+let o1 : Option Nat = Some 1
+let o2 : Option Nat = None
+let l1 : List Nat = Cons 1 Nil
+let l2 : List Nat = Cons 1 (Cons 2 Nil)
+let r1 : Result Nat Nat = Ok 1
+let r2 : Result Nat Nat = Err 1
+let n1 : Bool = neq o1 o2
+let n2 : Bool = neq o1 o1
+let n3 : Bool = neq l1 l2
+let n4 : Bool = neq l1 l1
+let n5 : Bool = neq r1 r2
+let n6 : Bool = neq r1 r1
+'''
+    got = [value(src, f'n{i}', prelude=True) for i in range(1, 7)]
+    assert got == [1, 0, 1, 0, 1, 0]
+
+
+TW = '''\
+class Tw a {
+  one : a → Nat
+  again : a → Nat = λ x → one 0
+}
+instance Tw Nat {
+  one = λ n → 3
+}
+type Box a = | MkBox a
+instance Tw a => Tw Box {
+  one = λ b → 7
+}
+let bb : Box Nat = MkBox 0
+let rb : Nat = again bb
+'''
+
+
+def test_default_using_its_own_method_at_a_fixed_type():
+    # `one 0` in the default is Tw Nat, not the instance's own method.
+    assert value(TW, 'rb') == 3
+
+
+def test_default_using_its_own_method_at_a_fixed_type_across_modules():
+    cls, rest = TW.split('type Box a', 1)
+    user = 'use Cc unqualified { Tw, one, again }\ntype Box a' + rest
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.rb']) == 3
+
+
+def test_default_without_evidence_in_a_constrained_instance_is_refused():
+    from bootstrap.codegen import CodegenError
+    bad = TW.replace('again : a → Nat = λ x → one 0',
+                     'again : a → Nat = λ x → match True { | 0 → one x | _ → one x }')
+    with pytest.raises(CodegenError, match="class default 'Test.again' calls "
+                       "'Test.one', which needs dictionary evidence.*default of "
+                       "Test.again"):
+        build(bad)
+
+
+@pytest.mark.parametrize('head', ['Two Nat Flag', 'Two a a', 'Two a Nat'])
+def test_applied_head_at_particular_arguments_is_refused(head):
+    from bootstrap.codegen import CodegenError
+    src = TWO + f'''\
+instance Size ({head}) {{
+  size = λ t → 9
+}}
+'''
+    with pytest.raises(CodegenError, match='an applied head must name distinct type variables'):
+        build(src)

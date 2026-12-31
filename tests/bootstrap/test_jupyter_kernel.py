@@ -70,10 +70,8 @@ class TestExpressionMode(unittest.TestCase):
         self.assertEqual(r.value_text, 'hello')
 
     def test_show_falls_back_for_compound_types(self):
-        """`Show a => Show Pair` runs into the bootstrap codegen's
-        nested-dict-insertion gap; the kernel detects "didn't fully
-        reduce" and falls back to structural render rather than
-        showing a half-applied `<pin show>` tree to the user."""
+        """A Pair cell renders structurally, never as a half-applied
+        `<pin show>` tree."""
         ev = make_evaluator()
         ev.eval_cell('use Core.Pair')
         r = ev.eval_cell('Pair.MkPair 3 7')
@@ -100,8 +98,7 @@ class TestExpressionMode(unittest.TestCase):
 class TestTypeDrivenRender(unittest.TestCase):
     """Cells whose type has registered constructors render with
     constructor names. Without this layer, ``MkPair 3 7`` would
-    show as ``((0 3) 7)`` because the constrained-instance Show
-    codegen doesn't fully reduce."""
+    show as its raw PLAN value, ``((0 3) 7)``."""
 
     def test_pair_renders_with_constructor_name(self):
         ev = make_evaluator()

@@ -622,6 +622,22 @@ type PlanVal =
                                     -- reads the marker as V1Target.prim does.
                                     -- The emitters print '!' for it: Plan
                                     -- Assembler is Reaver's, dialect 0 only.
+  | PReject Nat                     -- a binding the self-host refuses to
+                                    -- compile; the Nat says why (1: a
+                                    -- constraint form or instance it cannot
+                                    -- compile, see extract_constraints_go
+                                    -- and parse_inst_refused; 2: a call
+                                    -- whose dictionary it cannot find, see
+                                    -- cg_resolve_dicts).  Made by
+                                    -- cg_compile_constrained_let,
+                                    -- cg_compile_inst_members and
+                                    -- cg_resolve_dicts.
+                                    -- The emitters print '!' for it, so
+                                    -- Reaver refuses the output, and the
+                                    -- tree gate has no tree for it.  The
+                                    -- self-host has no error channel; this
+                                    -- is its fail-loud stand-in for the
+                                    -- bootstrap's CodegenError.
 
 -- Compilation environment (5 fields → nested Pairs)
 -- globals : List (Pair Nat PlanVal)
@@ -3057,19 +3073,50 @@ let parse_ext_items : List Token → Pair (List Nat) (List Token)
         | k → MkPair Nil toks
       }
 
+-- tok_ident_flag: 1 if the next token is an identifier.
+let tok_ident_flag : List Token → Nat
+  = λ toks →
+      match (tok_eat_ident toks) {
+        | MkPair n _ →
+            match (Reaver.BPLAN.eq n 0) {
+              | 0 → 1
+              | _ → 0
+            }
+      }
+
+-- constraint_var_seen: 1 if ``v`` is in ``vars``.  The same as
+-- cg_name_in_list, which is defined later than the parser.
+let constraint_var_seen : Nat → List Nat → Nat
+  = λ v vars →
+      match vars {
+        | Nil → 0
+        | Cons h rest →
+            match (Reaver.BPLAN.eq v h) {
+              | 0 → constraint_var_seen v rest
+              | _ → 1
+            }
+      }
+
 -- extract_constraints_go: walk the type-annotation tokens looking for
 -- ``Class ident =>`` prefix patterns and accumulate the class names.
 -- Stops at TkEqual (end of annotation) or EOF.  Single-pass scan;
--- each non-match advances one token.
+-- each non-match advances one token.  ``vars`` holds the type
+-- variables constrained so far.
 --
--- Currently supports the common form ``Class typevar =>`` with one
--- type-var.  Multi-arg constraints (``Class a b =>``) and grouped
--- forms (``(Eq a, Ord a) =>``) are not yet supported — they'd extend
--- the inner pattern check but aren't needed for any current self-host
--- fixture.  See bootstrap/codegen.py::_extract_constraints for the
--- full reference.
-let extract_constraints_go : List Token → List Nat → List Nat
-  = λ toks acc →
+-- Supports only ``Class typevar =>`` constraints on one type variable.
+-- The self-host has no type checker: cg_compile_constrained_app picks
+-- every constraint's instance from the call's first argument, so a
+-- second constrained variable would be given the first one's instance
+-- (the #133 miscompile, fixed in the bootstrap by type evidence).  Any
+-- other constraint form is refused rather than guessed: a second type
+-- variable, or a ``=>`` not ending a ``Class typevar`` pair (a grouped
+-- ``(Eq a, Ord b) =>``, a multi-argument ``Class a b =>``, an applied
+-- ``Show (List a) =>``).  A refusal returns the one-element list
+-- ``[0]`` (0 is never an identifier), which cg_compile_constrained_let
+-- turns into a PReject binding.  See bootstrap/codegen.py for the full
+-- reference and AUDIT.md D14a.
+let extract_constraints_go : List Token → List Nat → List Nat → Nat → List Nat
+  = λ toks acc vars prev →
       match toks {
         | Nil → reverse acc
         | Cons _ _ →
@@ -3077,27 +3124,65 @@ let extract_constraints_go : List Token → List Nat → List Nat
               | 0 →
                   match (tok_is toks TkEqual) {
                     | 0 →
-                        match (tok_eat_ident toks) {
-                          | MkPair class_n r1 →
-                              match (Reaver.BPLAN.eq class_n 0) {
-                                | 0 →
-                                    match (tok_eat_ident r1) {
-                                      | MkPair var_n r2 →
-                                          match (Reaver.BPLAN.eq var_n 0) {
-                                            | 0 →
-                                                match (tok_is r2 TkFatArrow) {
-                                                  | 0 → extract_constraints_go (tok_tail toks) acc
-                                                  | _ →
-                                                      extract_constraints_go
-                                                        (tok_tail r2)
-                                                        (Cons class_n acc)
+                      -- A contract clause (``| pre …``) ends the
+                      -- constraints; a ``=>`` in it is not one.
+                      match (tok_is toks TkBar) {
+                       | 0 →
+                        match (tok_is toks TkFatArrow) {
+                          | 0 →
+                              match (tok_eat_ident toks) {
+                                | MkPair class_n r1 →
+                                    match (Reaver.BPLAN.eq class_n 0) {
+                                      | 0 →
+                                          match (tok_eat_ident r1) {
+                                            | MkPair var_n r2 →
+                                                match (Reaver.BPLAN.eq var_n 0) {
+                                                  | 0 →
+                                                      match (tok_is r2 TkFatArrow) {
+                                                        | 0 → extract_constraints_go (tok_tail toks) acc vars (tok_ident_flag toks)
+                                                        | _ →
+                                                          -- ``C a b =>`` ends in ``a b =>``:
+                                                          -- a "class" that is not
+                                                          -- PascalCase is a multi-
+                                                          -- argument constraint.
+                                                          -- ``C T a =>`` ends in ``T a =>``
+                                                          -- after an identifier: also a
+                                                          -- multi-argument constraint.
+                                                          match (is_upper_first_byte class_n) {
+                                                           | 0 → Cons 0 Nil
+                                                           | _ →
+                                                          match prev {
+                                                           | 0 →
+                                                            match vars {
+                                                              | Nil →
+                                                                  extract_constraints_go
+                                                                    (tok_tail r2)
+                                                                    (Cons class_n acc)
+                                                                    (Cons var_n Nil) 0
+                                                              | Cons _ _ →
+                                                                  match (constraint_var_seen var_n vars) {
+                                                                    | 0 → Cons 0 Nil
+                                                                    | _ →
+                                                                        extract_constraints_go
+                                                                          (tok_tail r2)
+                                                                          (Cons class_n acc)
+                                                                          vars 0
+                                                                  }
+                                                            }
+                                                           | _ → Cons 0 Nil
+                                                          }
+                                                          }
+                                                      }
+                                                  | _ → extract_constraints_go (tok_tail toks) acc vars (tok_ident_flag toks)
                                                 }
-                                            | _ → extract_constraints_go (tok_tail toks) acc
                                           }
+                                      | _ → extract_constraints_go (tok_tail toks) acc vars (tok_ident_flag toks)
                                     }
-                                | _ → extract_constraints_go (tok_tail toks) acc
                               }
+                          | _ → Cons 0 Nil
                         }
+                       | _ → reverse acc
+                      }
                     | _ → reverse acc
                   }
               | _ → reverse acc
@@ -3112,7 +3197,7 @@ let extract_constraints_from_ann : List Token → List Nat
   = λ toks →
       match (tok_is toks TkColon) {
         | 0 → Nil
-        | _ → extract_constraints_go (tok_tail toks) Nil
+        | _ → extract_constraints_go (tok_tail toks) Nil Nil 0
       }
 
 -- parse_let_decl: finish parsing a top-level let after name
@@ -3389,9 +3474,61 @@ let parse_inst_members : List (Pair Nat (List Nat)) → List Token → Pair (Lis
         | k → MkPair Nil (tok_tail toks)
       }
 
--- parse_inst_decl: parse instance body after 'instance' keyword
--- toks positioned on class name ident
-let parse_inst_decl : List (Pair Nat (List Nat)) → List Token → Pair Decl (List Token)
+-- inst_has_context: 1 if an instance head has a context (a ``=>``
+-- before its ``{``).
+let inst_has_context : List Token → Nat
+  = λ toks →
+      match toks {
+        | Nil → 0
+        | Cons _ _ →
+            match (tok_is toks TkFatArrow) {
+              | 0 →
+                  match (tok_is toks TkLBrace) {
+                    | 0 →
+                        match (tok_is toks TkEof) {
+                          | 0 → inst_has_context (tok_tail toks)
+                          | _ → 0
+                        }
+                    | _ → 0
+                  }
+              | _ → 1
+            }
+      }
+
+-- inst_skip_to: the tokens from the first ``tk`` on (Nil if none).
+let inst_skip_to : Token → List Token → List Token
+  = λ tk toks →
+      match toks {
+        | Nil → Nil
+        | Cons _ _ →
+            match (tok_is toks tk) {
+              | 0 →
+                  match (tok_is toks TkEof) {
+                    | 0 → inst_skip_to tk (tok_tail toks)
+                    | _ → toks
+                  }
+              | _ → toks
+            }
+      }
+
+-- parse_inst_refused_at: a refused instance, from its head (``toks`` on
+-- the class name): ``Eq List``, ``Eq (List a)``.  See parse_inst_refused.
+let parse_inst_refused_at : List (Pair Nat (List Nat)) → List Token → Pair Decl (List Token)
+  = λ rt head →
+      match (tok_eat_ident head) {
+        | MkPair class_name r1 →
+            let type_name = match (tok_is r1 TkLParen) {
+                              | 0 → match (tok_eat_ident r1) { | MkPair t _ → t }
+                              | _ → match (tok_eat_ident (tok_tail r1)) { | MkPair t _ → t }
+                            } in
+            match (parse_inst_members rt (tok_tail (inst_skip_to TkLBrace r1))) {
+              | MkPair _ rest →
+                  MkPair (DInst class_name (MkPair type_name (Cons (MkPair 0 (EVar 0)) Nil))) rest
+            }
+      }
+
+-- parse_inst_plain: an instance with no context.
+let parse_inst_plain : List (Pair Nat (List Nat)) → List Token → Pair Decl (List Token)
   = λ rt toks →
       match (tok_eat_ident toks) {
         | MkPair class_name rest →
@@ -3401,7 +3538,11 @@ let parse_inst_decl : List (Pair Nat (List Nat)) → List Token → Pair Decl (L
                 match (tok_eat_ident rest) {
                   | MkPair type_name rest2 →
                       match type_name {
-                        | 0 → MkPair (DInst class_name (MkPair 0 Nil)) rest
+                        | 0 →
+                            -- An applied head (``Eq (Box a)``): the
+                            -- self-host reads only a bare type name, so
+                            -- it refuses the instance rather than drop it.
+                            parse_inst_refused_at rt toks
                         | _ →
                           match (parse_inst_members rt (tok_tail rest2)) {
                             | MkPair members rest3 →
@@ -3410,6 +3551,27 @@ let parse_inst_decl : List (Pair Nat (List Nat)) → List Token → Pair Decl (L
                       }
                 }
             }
+      }
+
+-- parse_inst_refused: a constrained instance (``instance Eq a => Eq
+-- (List a) { … }``).  The self-host binds no context dictionaries and
+-- has no type checker to choose them, so it would compile the context's
+-- methods by guess; it refuses the instance instead.  The head after
+-- ``=>`` names it (``Eq``, and ``List`` from ``List`` or ``(List a)``);
+-- its members are parsed and dropped, and its one member is the refusal
+-- marker, named 0 (never an identifier), which cg_compile_inst_members
+-- turns into a PReject binding.  AUDIT.md D14a.
+let parse_inst_refused : List (Pair Nat (List Nat)) → List Token → Pair Decl (List Token)
+  = λ rt toks → parse_inst_refused_at rt (tok_tail (inst_skip_to TkFatArrow toks))
+
+
+-- parse_inst_decl: parse instance body after 'instance' keyword
+-- toks positioned on class name ident
+let parse_inst_decl : List (Pair Nat (List Nat)) → List Token → Pair Decl (List Token)
+  = λ rt toks →
+      match (inst_has_context toks) {
+        | 0 → parse_inst_plain rt toks
+        | _ → parse_inst_refused rt toks
       }
 
 -- parse_eff_op_names: parse op names from { name : type \n ... }
@@ -7145,8 +7307,10 @@ let cg_resolve_dicts
       match cons {
         | Nil → Nil
         | Cons class_name rest →
+            -- No instance found (the first argument's type is not one the
+            -- self-host can read, e.g. a global): refuse, not dictionary 0.
             let dict = match (cg_resolve_instance_dict mod_name class_name type_key env) {
-                         | None → PNat 0
+                         | None → PReject 2
                          | Some v → v
                        } in
             Cons dict (cg_resolve_dicts rest type_key mod_name env)
@@ -7184,9 +7348,8 @@ let cg_compile_constrained_app
       -- (call-site needs to emit `Compiler_same`, not inline the law).
       let fn_val = cg_compile_var (EVar root_name) env ctab 0 in
       -- For each constraint class: resolve the instance dict and
-      -- accumulate as a dict-val list.  A missing dict yields PNat 0
-      -- and the call will be wrong — but we keep going so the diff
-      -- shows where the resolution failed rather than aborting.
+      -- accumulate as a dict-val list.  A missing dict is PReject 2,
+      -- which no emitter can print.
       let dict_vals = cg_resolve_dicts cons type_key mod_name env in
       let user_vals = cg_compile_args args env ctab ce in
       cg_apply_args (cenv_dialect env) (cg_apply_args (cenv_dialect env) fn_val dict_vals (cenv_arity env))
@@ -8650,7 +8813,12 @@ let cg_compile_constrained_let
             let fq_env = cenv_mark_top_of_law
                            (cenv_set_self (cenv_set_arity env 0) (Some fq_name)) in
             let wrapped = cg_wrap_constraint_lams cons cls_methods body in
-            let raw_val = cg_compile_expr wrapped fq_env ctab name in
+            -- A refused constraint form (extract_constraints_go returns
+            -- [0]) compiles to PReject, which no emitter can print.
+            let raw_val = match (cg_name_in_list 0 cons) {
+                            | 0 → cg_compile_expr wrapped fq_env ctab name
+                            | _ → PReject 1
+                          } in
             let tagged = PConstrained cons raw_val in
             let new_env = cenv_bind_global env fq_name tagged in
             -- Bind the UNWRAPPED raw_val into `compiled` (the emit-time
@@ -8725,20 +8893,9 @@ let cg_compile_inst_members_go
             }
       }
 
--- cg_compile_inst_members: wrapper that also emits the single-method
--- dict shortcut (Module.inst_ClassName_TypeName = the one method's
--- value).  Mirrors Python bootstrap's _compile_inst single-method
--- branch (codegen.py L896-903).
---
--- Why this matters: at constrained-let call sites, the call-site dict
--- insertion looks up the dict by Module.inst_<Class>_<Type>.  For
--- single-method classes the dict IS the one method; emitting this
--- shortcut lets call sites resolve to a single value rather than
--- needing to build a method-dispatch record.
---
--- Multi-method classes are out of rc4-1 scope — only the per-method
--- bindings (Module.inst_<Class>_<Type>_<method>) are emitted.
-let cg_compile_inst_members
+-- cg_compile_inst_members_ok: cg_compile_inst_members for an instance
+-- the self-host compiles.
+let cg_compile_inst_members_ok
       : List (Pair Nat Expr) → Nat → Nat → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))) → List (Pair Nat PlanVal)
       → Pair CEnv (List (Pair Nat PlanVal))
   = λ members inst_prefix mod_name env ctab compiled →
@@ -8764,6 +8921,47 @@ let cg_compile_inst_members
                         }
                   }
             }
+      }
+
+-- cg_inst_refused: 1 if an instance's members are the refusal marker
+-- (one member named 0; see parse_inst_refused).
+let cg_inst_refused : List (Pair Nat Expr) → Nat
+  = λ members →
+      match members {
+        | Nil → 0
+        | Cons pair _ →
+            match pair {
+              | MkPair method_name _ →
+                  match (Reaver.BPLAN.eq method_name 0) {
+                    | 0 → 0
+                    | _ → 1
+                  }
+            }
+      }
+
+-- cg_compile_inst_members: wrapper that also emits the single-method
+-- dict shortcut (Module.inst_ClassName_TypeName = the one method's
+-- value).  Mirrors Python bootstrap's _compile_inst single-method
+-- branch (codegen.py L896-903).
+--
+-- Why this matters: at constrained-let call sites, the call-site dict
+-- insertion looks up the dict by Module.inst_<Class>_<Type>.  For
+-- single-method classes the dict IS the one method; emitting this
+-- shortcut lets call sites resolve to a single value rather than
+-- needing to build a method-dispatch record.
+--
+-- Multi-method classes are out of rc4-1 scope — only the per-method
+-- bindings (Module.inst_<Class>_<Type>_<method>) are emitted.
+let cg_compile_inst_members
+      : List (Pair Nat Expr) → Nat → Nat → CEnv → List (Pair Nat (Pair Nat (Pair Nat Nat))) → List (Pair Nat PlanVal)
+      → Pair CEnv (List (Pair Nat PlanVal))
+  = λ members inst_prefix mod_name env ctab compiled →
+      -- A refused instance (parse_inst_refused) is one PReject binding.
+      match (cg_inst_refused members) {
+        | 0 → cg_compile_inst_members_ok members inst_prefix mod_name env ctab compiled
+        | _ →
+            MkPair env (Cons (MkPair (name_concat_dot mod_name inst_prefix) (PReject 1))
+                             compiled)
       }
 
 -- cg_register_eff_ops: register each op of one DEff as a 3-arg CPS law
@@ -10481,6 +10679,9 @@ let emit_bval_dispatch
         | PPrim _ _ →
             -- A v1 primitive (dialect 1) has no Plan Assembler form.
             bytes_singleton 0x21
+        | PReject _ →
+            -- A refused binding (see PReject): fail Reaver's parse.
+            bytes_singleton 0x21
       }
 
 -- emit_body_val: ties the knot for emit_bval_dispatch.
@@ -10553,6 +10754,9 @@ let emit_pval_dispatch : (PlanVal → Bytes) → PlanVal → Bytes
             bytes_singleton 0x21
         | PPrim _ _ →
             -- See emit_bval_dispatch: dialect 1 output has no Plan Asm.
+            bytes_singleton 0x21
+        | PReject _ →
+            -- See emit_bval_dispatch: a refused binding.
             bytes_singleton 0x21
       }
 

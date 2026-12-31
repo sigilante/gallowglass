@@ -208,10 +208,11 @@ its type.  Codegen resolves each to a dictionary parameter keyed (class,
 type variable) or to an instance applied to its context's dictionaries;
 `_infer_type_key` and the no-typecheck fallback are gone, and constrained
 code without evidence is a located `CodegenError`.  PLAN and PinIds of the
-prelude, the G3 fixtures and the self-host seed are unchanged.  Open (AUDIT.md D14): instance contexts over two type variables
-(`(Eq a, Eq b) => Eq (Result a b)`), constrained mutual recursion, and the
-self-host compiler, which has no type checker and keeps the first-argument
-rule (DECISIONS.md §"Dictionaries chosen by type").
+prelude, the G3 fixtures and the self-host seed are unchanged.  Instance contexts over several type variables take an applied head
+(`Eq a, Eq b => Eq (Result a b)`).  Open (AUDIT.md D14): constrained mutual
+recursion, and the self-host compiler, which has no type checker, keeps the
+first-argument rule and refuses the forms it cannot compile
+(DECISIONS.md §"Dictionaries chosen by type").
 
 **Unblocked by M11:** `Show`, `Eq`, `Ord`, `Add`, `Serialize` instances. The
 standard prelude becomes expressible without explicit dictionary passing.

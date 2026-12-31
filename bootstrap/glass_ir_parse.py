@@ -118,6 +118,8 @@ def parse_glass_ir(text: str, filename: str = '<glass-ir>',
 #     ⇒ let f : ∀ a. C a => τ = λ x… → … C#a#m … g [C#a] …
 #   instance (d : C a) => D T { m = … d.m … g [d] … }
 #     ⇒ instance C a => D T { m = … C_module.m … g [C#] … }
+#   instance (d : C a), (e : C b) => D (T a b) { m = … d.m … [e] … }
+#     ⇒ instance C a, C b => D (T a b) { m = … C#a#m … [C#b] … }
 #
 # and, inside an instance of D at T, a reference to that instance's own
 # method global `X.inst_D_T_m` back to the class method `D_module.m`
@@ -238,7 +240,12 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser,
                                 body=_lower_expr(body, proj, {}))
         elif isinstance(d, _A.DeclInst) and id(d) in parser.gir_inst_dicts:
             class_fq, dicts = parser.gir_inst_dicts[id(d)]
-            proj = projections([(name, cfq, None) for name, cfq, _args in dicts])
+            # A context over one type variable is bound by method name; one
+            # over several (an applied head) per (class, variable), as a
+            # let's are (codegen `_compile_inst`).
+            vs = {dict_var(name, args) for name, _cfq, args in dicts}
+            proj = projections([(name, cfq, dict_var(name, args) if len(vs) > 1
+                                 else None) for name, cfq, args in dicts])
             cmod = class_fq.rsplit('.', 1)[0]
             type_key = _type_key(d.type_args[0]) if d.type_args else 'Unknown'
             bundle = f'{parser.decl_modules.get(id(d), doc.module)}.inst_{d.class_name}_{type_key}'
