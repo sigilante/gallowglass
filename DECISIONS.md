@@ -966,6 +966,28 @@ for two things) stays open.
   No self-host fixture uses any of these; the bootstrap is the
   reference.
 
+### Prelude: Result and Pair take a dictionary per field (PinId change)
+
+`Eq`, `Show` and `Debug` of `Core.Result.Result` and `Show` and `Debug` of
+`Core.Pair.Pair` were written with one-variable contexts and bare heads
+(`Eq a => Eq Result`), so both fields shared the one dictionary and a use
+at `Result Nat Text` was refused.  They now have two-variable contexts on
+applied heads (`Eq a, Eq b => Eq (Result a b)`), so `show (MkPair "a" 1)`
+gives `("a", 1)`.
+
+This changes PLAN.  Each instance's method laws take one more dictionary
+parameter per method of the class, so 10 prelude values change PinId on
+both dialects: `inst_Eq_Result_eq`, `inst_Eq_Result_neq`,
+`inst_Show_Result{,_show}`, `inst_Debug_Result{,_debug}`,
+`inst_Show_Pair{,_show}`, `inst_Debug_Pair{,_debug}`.  No other prelude
+value refers to them, and the G3 fixtures and the Glass IR review module
+are unchanged.  Source that uses these instances changes too, in two
+ways: a use passes two dictionaries, and a use whose second type argument
+the program never fixes (`eq (Ok 1) (Ok 1)`, where the `Err` type is
+open) is now an error asking for an annotation; it used to borrow the
+first argument's dictionary.  Like v1.0.1's, the change is a release
+note rather than a silent one.
+
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 
 A law refers to itself as `N(0)`. Until v1.0.1 the bootstrap resolved that

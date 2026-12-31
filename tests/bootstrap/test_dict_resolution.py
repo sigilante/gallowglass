@@ -251,16 +251,24 @@ instance Q Nat {
     assert evaluate(apply(compiled['Test.inst_Q_Nat_extra'], 5)) == 2
 
 
-def test_instance_context_with_unsolved_type_arguments():
+def test_prelude_result_needs_both_type_arguments_fixed():
+    # Eq (Result a b) takes Eq a and Eq b; `Ok 1` leaves b open, so the
+    # program must fix it (it used to borrow a's dictionary).
+    from bootstrap.codegen import CodegenError
     src = '''\
 use Core.Nat unqualified { Eq, eq }
 use Core.Result unqualified { Result, Ok, Err }
 let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
-let t1 : Bool = same (Ok 1) (Ok 1)
-let t2 : Bool = same (Ok 1) (Ok 2)
+let o1 : Result Nat Nat = Ok 1
+let o2 : Result Nat Nat = Ok 2
+let t1 : Bool = same o1 o1
+let t2 : Bool = same o1 o2
 '''
     assert value(src, 't1', prelude=True) == 1
     assert value(src, 't2', prelude=True) == 0
+    open_b = src.replace('let t2 : Bool = same o1 o2', 'let t3 : Bool = same (Ok 1) (Ok 1)')
+    with pytest.raises(CodegenError, match='cannot tell which Eq instance'):
+        build(open_b, prelude=True)
 
 
 def _typecheck(src):
@@ -474,12 +482,47 @@ def test_instance_assuming_equal_type_arguments_refuses_unequal_ones():
     from bootstrap.codegen import CodegenError
     src = '''\
 use Core.Nat unqualified { Eq, eq }
-use Core.Result unqualified { Result, Ok, Err }
+type Two a b = | Lft a | Rgt b
+instance Eq a => Eq Two {
+  eq = λ p q → match p { | Lft x → match q { | Lft y → eq x y | Rgt _ → False }
+                       | Rgt x → match q { | Rgt y → eq x y | Lft _ → False } }
+}
 let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
-let tt : Bool = same (Ok 1) (Err "x")
+let vv : Two Nat Bool = Lft 1
+let tt : Bool = same vv vv
 '''
     with pytest.raises(CodegenError, match='assumes its type arguments are one type'):
         build(src, prelude=True)
+
+
+def test_prelude_result_and_pair_take_a_dictionary_per_field():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Text unqualified { Show, show, Debug, debug }
+use Core.Result unqualified { Result, Ok, Err }
+use Core.Pair unqualified { Pair, MkPair }
+let r1 : Result Nat Text = Ok 1
+let r2 : Result Nat Text = Err "x"
+let r3 : Result Nat Text = Err "x"
+let e1 : Bool = eq r1 r2
+let e2 : Bool = eq r2 r3
+let e3 : Bool = eq r1 r1
+let pp : Pair Text Nat = MkPair "a" 1
+let s1 : Text = show pp
+let s2 : Text = show r2
+let pb : Pair Nat Bool = MkPair 1 True
+let s3 : Text = debug pb
+'''
+    from bootstrap.value_render import _decode_text
+    from dev.harness.eval import register_prelude_jets
+    corpus = build_corpus(prelude_sources() + [('Test', src)])
+    assert all(mb.type_env is not None for mb in corpus)
+    register_prelude_jets({k: v for mb in corpus for k, v in mb.compiled.items()})
+    got = {n: evaluate(corpus[-1].compiled[f'Test.{n}'])
+           for n in ['e1', 'e2', 'e3', 's1', 's2', 's3']}
+    assert [got[n] for n in ['e1', 'e2', 'e3']] == [0, 1, 1]
+    assert [_decode_text(got[n]) for n in ['s1', 's2', 's3']] == [
+        '("a", 1)', 'Err("x")', 'MkPair 1 True']
 
 
 def test_compile_program_alone_resolves_a_bare_method_call():

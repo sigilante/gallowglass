@@ -439,7 +439,8 @@ Instance: `Eq Bool`, `Ord Bool`.
 Instances: `Eq List`, `Show List`, `Debug List`.
 
 **Core.Result** (7 definitions): `is_ok`, `is_err`, `unwrap`, `unwrap_err`,
-`map_ok`, `map_err`, `bind_result`. Instance: `Eq Result`.
+`map_ok`, `map_err`, `bind_result`. Instances: `Eq`, `Show` and `Debug`
+of `Result a b`, each taking a dictionary for `a` and one for `b`.
 
 ---
 

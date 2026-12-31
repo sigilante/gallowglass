@@ -199,8 +199,10 @@ class TestCoreResultHarness(unittest.TestCase):
         eq_res = self.c[f'{MODULE}.inst_Eq_Result_eq']
         nat_eq = self.c['Core.Nat.inst_Eq_Nat_eq']
         nat_neq = self.c['Core.Nat.inst_Eq_Nat_neq']
+        # Eq a, Eq b => Eq (Result a b): the Eq Nat dictionary (eq, neq)
+        # for the Ok field, then again for the Err field.
         r = eq_res
-        for arg in (nat_eq, nat_neq, x, y):
+        for arg in (nat_eq, nat_neq, nat_eq, nat_neq, x, y):
             r = _bapply(r, arg)
         return bevaluate(r)
 

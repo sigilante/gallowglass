@@ -63,27 +63,24 @@ let bind_result : ∀ a b c. Result a b → (a → Result c b) → Result c b
     | Err e → Err e
   }
 
--- Note: single constraint Eq a covers both Ok and Err fields.
--- A two-variable context (Eq a, Eq b => Eq (Result a b)) needs applied
--- instance heads, which the bootstrap does not support yet (#133); it
--- refuses a use of this instance unless a ~ b (or one is never fixed).
-instance Eq a => Eq Result {
+-- Each field takes its own dictionary: Eq a for Ok, Eq b for Err.
+instance Eq a, Eq b => Eq (Result a b) {
   eq = λ x y → match x {
     | Ok  a → match y { | Ok  b → eq a b | Err _ → False }
     | Err a → match y { | Ok _  → False  | Err b → eq a b }
   }
 }
 
--- Show / Debug: same a~b assumption as Eq above. Show uses the
--- "Ok(x)" / "Err(e)" surface form; Debug uses constructor syntax.
-instance Show a => Show Result {
+-- Show uses the "Ok(x)" / "Err(e)" surface form; Debug uses
+-- constructor syntax.
+instance Show a, Show b => Show (Result a b) {
   show = λ r → match r {
     | Ok  x → text_concat "Ok(" (text_concat (show x) ")")
     | Err e → text_concat "Err(" (text_concat (show e) ")")
   }
 }
 
-instance Debug a => Debug Result {
+instance Debug a, Debug b => Debug (Result a b) {
   debug = λ r → match r {
     | Ok  x → text_concat "Ok " (debug x)
     | Err e → text_concat "Err " (debug e)
