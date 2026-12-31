@@ -1017,9 +1017,9 @@ ordinary instance choice.  The evidence of a default body is recorded by
 the module that declares the class and passed to downstream compilers
 with the class defaults (`_default_obligations`); a default that records
 none (it does not type-check) is a codegen error inside a constrained
-instance rather than a guess, except when explicit Glass IR is
-recompiled, where the module round trip's PLAN comparison checks the
-choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
+instance rather than a guess (in every instance since the next
+section), except when explicit Glass IR is recompiled, where the module
+round trip's PLAN comparison checks the choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
 and so never type-checked; they now match `False`, which compiles to the
 same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
 three prelude values change PinId on both dialects:
@@ -1032,6 +1032,57 @@ server publishes for the prelude move for 13: those 12 and
 seed bytes depend on Python object sharing (AUDIT.md D16).  A non-default method calling its own
 method at its own type in a constrained instance is still refused
 (AUDIT.md D14e).
+
+### A class default's class variable is the instance's type
+
+The rule above, applied to every dictionary a default needs and not only
+its own class's methods: where a default's evidence puts a use at the
+class variable, that is the instance's own type.  The type checker
+records each default's class-variable meta (`Evidence.default_vars`,
+carried to other modules in `_default_obligations`) and each instance
+head's arity (`Evidence.inst_arity`).  Codegen builds the instance's
+type from its head, with the head's own variables (an applied head) or
+fresh ones (a bare head), and substitutes it for the class variable when
+it resolves a dictionary (`_at_instance_type`).  It does not use the
+type checker's head monotype, whose metas the instance's own bodies can
+solve.  Before, a superclass method there (`one x` in a default of
+`class Tw a => Up a`, compiled for `instance Tw a => Up (Box a)`) took
+the context's `Tw a`, the element's method, and `show x` in a default
+at `Option` gave the element's `show`; in an unconstrained instance it
+was refused.  Also:
+
+- a class-method use in a default that has no evidence is refused in
+  every instance, not only constrained ones: by name it is the
+  instance's own method, which is right only at the class variable.
+  The error quotes the default's type error, carried across modules
+  with its evidence.  Recompiling explicit Glass IR is the exception,
+  as above;
+- calls of constrained functions in a default, and uses of them as
+  values, read the evidence carried from the class's module, also when
+  explicit Glass IR is recompiled;
+- a default must be as general as its method's type: one that fixes or
+  equates the method's type variables is treated like one that does not
+  type-check (it records no evidence, and is refused only where it needs
+  a dictionary);
+- a dictionary in a default at a type variable other than the class
+  variable is refused: no dictionary for it is passed, so none exists
+  (it took the context's);
+- a constraint in a class method's own type (`ox : ∀ b. Tw b => a → b
+  → Nat`) is refused at the class: no call passes its dictionary, and an
+  instance body's use took the instance's own method by name.
+
+No PLAN of the prelude or the G3 fixtures changes (no PinId changes).
+Most programs that changed compiled to a wrong value or were refused
+before.  Not all: a default that does not type-check, or is less general
+than its type, used to compile by name and was right wherever its uses
+were at the class variable (`neq2 = λ x y → match (eq2 x y) { | 0 → True
+| _ → False }`, matching a `Bool` against `0` as the prelude did before
+#133).  Such a default is now refused where it needs a dictionary, with
+its type error; correct it to type-check.  And a class with a
+constraint in a method's own type is refused outright, also where that
+compiled correctly before: the constraint unused by every instance, or
+the class never instanced.  Nothing in the prelude or the compiler is
+affected.
 
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 

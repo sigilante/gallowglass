@@ -977,3 +977,440 @@ instance Size ({head}) {{
 '''
     with pytest.raises(CodegenError, match='an applied head must name distinct type variables'):
         build(src)
+
+
+# ---------------------------------------------------------------------------
+# Class defaults in an unconstrained instance (no by-name guess)
+# ---------------------------------------------------------------------------
+
+TWF = '''\
+type Flag = | Off | On
+class Tw a {
+  one : a → Nat
+  again : a → Nat = λ x → one 0
+}
+instance Tw Nat {
+  one = λ n → 3
+}
+instance Tw Flag {
+  one = λ b → 7
+}
+let rf : Nat = again On
+'''
+
+
+def test_default_at_a_fixed_type_in_an_unconstrained_instance():
+    # `one 0` is Tw Nat, not the Flag instance's own method.
+    assert value(TWF, 'rf') == 3
+
+
+def test_default_at_a_fixed_type_in_an_unconstrained_instance_across_modules():
+    cls, rest = TWF.split('instance Tw Flag', 1)
+    user = ('use Cc unqualified { Flag, Off, On, Tw, one, again }\n'
+            'instance Tw Flag' + rest)
+    corpus = build_corpus([('Cc', cls.replace('let rf', '-- ')), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.rf']) == 3
+
+
+def test_default_at_the_class_variable_in_an_unconstrained_instance():
+    src = TWF.replace('λ x → one 0', 'λ x → one x')
+    assert value(src, 'rf') == 7
+
+
+def test_default_without_evidence_in_an_unconstrained_instance_is_refused():
+    # The default does not type-check, so nothing says which `one` it
+    # means; by name it would be Flag's (7), where `one 0` is Nat's (3).
+    from bootstrap.codegen import CodegenError
+    bad = TWF.replace('λ x → one 0',
+                      'λ x → match True { | 0 → one 0 | _ → one 0 }')
+    with pytest.raises(CodegenError, match="class default 'Test.again' calls "
+                       "'Test.one', which needs dictionary evidence.*default of "
+                       "Test.again"):
+        build(bad)
+
+
+# A class default's class variable is the instance's own type, so another
+# class's method used there (a superclass's, or a constrained function's
+# dictionary) is that class's instance at the instance's type.
+
+UP = '''\
+type Box a = | MkBox a
+class Tw a {
+  one : a → Nat
+}
+class Tw a => Up a {
+  upp : a → Nat
+  again : a → Nat = λ x → one x
+}
+'''
+UP_INST = '''\
+let k7 : ∀ a. a → Nat = λ b → 7
+let k70 : ∀ a. a → Nat = λ b → 70
+let k1 : ∀ a. a → Nat = λ b → 1
+instance Tw Nat {
+  one = k7
+}
+instance Tw a => Tw (Box a) {
+  one = k70
+}
+instance Tw a => Up (Box a) {
+  upp = k1
+}
+let res : Nat = again (MkBox 0)
+'''
+
+
+def test_default_calls_a_superclass_method_at_the_instance_type():
+    # x : Box a, so `one x` is Tw (Box a) (70), not the context's Tw a (7).
+    assert value(UP + UP_INST, 'res') == 70
+
+
+def test_default_calls_a_superclass_method_at_the_instance_type_across_modules():
+    user = 'use Cc unqualified { Box, MkBox, Tw, one, Up, upp, again }\n' + UP_INST
+    corpus = build_corpus([('Cc', UP), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.res']) == 70
+
+
+def test_default_calls_a_superclass_method_in_an_unconstrained_instance():
+    src = UP + '''\
+instance Tw Nat {
+  one = λ n → 7
+}
+instance Up Nat {
+  upp = λ n → 1
+}
+let res : Nat = again 0
+'''
+    assert value(src, 'res') == 7
+
+
+GEN = CLASSES + '''\
+let gen : ∀ a. Size a => a → Nat = λ x → size x
+class Tw a {
+  one : a → Nat
+  viagen : a → Nat = λ x → gen x
+  atnat : a → Nat = λ x → gen 0
+}
+instance Tw Flag {
+  one = λ f → 5
+}
+let rg : Nat = viagen On
+let rn : Nat = atnat On
+'''
+
+
+def test_default_calls_a_constrained_function():
+    assert value(GEN, 'rg') == 2 and value(GEN, 'rn') == 1
+
+
+def test_default_calls_a_constrained_function_across_modules():
+    cls, rest = GEN.split('instance Tw Flag', 1)
+    user = ('use Cc unqualified { Flag, Off, On, Size, size, Tw, one, viagen, atnat }\n'
+            'instance Tw Flag' + rest)
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    got = corpus[-1].compiled
+    assert evaluate(got['Test.rg']) == 2 and evaluate(got['Test.rn']) == 1
+
+
+def test_default_from_a_checked_module_survives_a_type_error_elsewhere():
+    # The class module's evidence for its default is carried over, so an
+    # unrelated type error in the instancing module does not refuse it.
+    cls = 'class Tw a {\n  one : a → Nat\n  again : a → Nat = λ x → one x\n}\n'
+    user = ('use Cc unqualified { Tw, one, again }\n'
+            'type F = | A | B\n'
+            'instance Tw F {\n  one = λ b → 7\n}\n'
+            'let bad : Nat = match True { | 0 → 1 | _ → 2 }\n'
+            'let res : Nat = 5\n')
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert corpus[-1].type_env is None
+    assert evaluate(corpus[-1].compiled['Test.res']) == 5
+
+
+# Second review (Gnome): the instance type is built from the head, not
+# taken from the type checker (whose metas the instance's bodies solve);
+# a default is as general as its type; carried evidence everywhere.
+
+PIN = '''\
+type Box a = | MkBox a
+type Flag = | Off | On
+class Tw a {
+  one : a → Nat
+}
+instance Tw Nat {
+  one = λ n → 7
+}
+instance Tw Flag {
+  one = λ n → 9
+}
+instance Tw a => Tw (Box a) {
+  one = λ b → match b { | MkBox v → one v }
+}
+class Tw a => Up a {
+  upp : a → Nat
+  again : a → Nat = λ x → one x
+}
+instance Tw a => Up Box {
+  upp = λ b → match b { | MkBox v → match v { | 0 → 1 | _ → 2 } }
+}
+let res : Nat = again (MkBox On)
+let resn : Nat = again (MkBox 0)
+'''
+
+
+def test_default_at_a_bare_head_whose_body_fixes_the_element():
+    # upp's body matches the element against 0, solving the checker's
+    # meta for it to Nat; the default must still take the context's Tw.
+    assert value(PIN, 'res') == 9 and value(PIN, 'resn') == 7
+
+
+TWOV = '''\
+type Two a b = | MkTwo a b
+class Size a {
+  size : a → Nat
+}
+class Weight a {
+  weight : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+instance Weight Nat {
+  weight = λ n → 100
+}
+class Size a => Up a {
+  upp : a → Nat
+  again : a → Nat = λ x → size x
+}
+instance Size a, Weight b => Size (Two a b) {
+  size = λ p → match p { | MkTwo a b → match (size a) { | 0 → 0 | _ → weight b } }
+}
+instance Size a, Weight b => Up (Two a b) {
+  upp = λ p → 0
+}
+let res : Nat = again (MkTwo 0 0)
+'''
+
+
+def test_default_at_a_two_variable_instance_type():
+    assert value(TWOV, 'res') == 100
+
+
+def test_prelude_superclass_defaults_on_a_user_type():
+    src = '''use Core.Nat unqualified { Eq, eq, neq, Ord, lt, lte, gte, min, max }
+type Box a = | MkBox a
+instance Eq a => Eq (Box a) {
+  eq = λ x y → match x { | MkBox a → match y { | MkBox b → eq a b } }
+}
+instance Ord a => Ord (Box a) {
+  lt = λ x y → match x { | MkBox a → match y { | MkBox b → lt a b } }
+}
+class Ord a => Cl a {
+  big : a → a → a = λ a b → match (lt a b) { | False → a | _ → b }
+  same : a → a → Bool = λ a b → eq a b
+  id_ : a → a
+}
+instance Ord a => Cl (Box a) {
+  id_ = λ x → x
+}
+let r3 : Nat = match big (MkBox 3) (MkBox 2) { | MkBox v → v }
+let r4 : Nat = match same (MkBox 3) (MkBox 3) { | True → 1 | False → 0 }
+'''
+    # Without jets: an earlier test registers the prelude's jets for the
+    # whole process, and they evaluated the old miscompile to the right
+    # answer (Witchhunter).
+    from dev.harness.eval import evaluate_without_jets
+    got = build(src, prelude=True)
+    assert evaluate_without_jets(got['Test.r3']) == 3
+    assert evaluate_without_jets(got['Test.r4']) == 1
+
+
+def test_prelude_show_in_a_default_at_option():
+    from bootstrap.value_render import _decode_text
+    from dev.harness.eval import register_prelude_jets
+    src = '''use Core.Text unqualified { Show, show }
+use Core.Option unqualified { Option, Some, None }
+class Show a => Lab a {
+  lab : a → Text = λ x → show x
+  tag : a → Nat
+}
+instance Show a => Lab (Option a) {
+  tag = λ x → 1
+}
+let res : Text = lab (Some 1)
+'''
+    corpus = build_corpus(prelude_sources() + [('Test', src)])
+    assert all(mb.type_env is not None for mb in corpus)
+    register_prelude_jets({k: v for mb in corpus for k, v in mb.compiled.items()})
+    assert _decode_text(evaluate(corpus[-1].compiled['Test.res'])) == 'Some(1)'
+
+
+def test_default_less_general_than_its_type_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = '''type Box a = | MkBox a
+class Tw a {
+  one : a → Nat
+}
+let same : ∀ c. c → c → Nat = λ a b → 0
+class Tw a => Up a {
+  upp : a → Nat
+  again : ∀ b. a → b → Nat = λ x y → match (same x y) { | _ → one y }
+}
+instance Tw Nat {
+  one = λ n → 7
+}
+instance Tw a => Tw (Box a) {
+  one = λ n → 70
+}
+instance Tw a => Up (Box a) {
+  upp = λ n → 1
+}
+let res : Nat = again (MkBox 0) 5
+'''
+    with pytest.raises(CodegenError, match='less general than its type'):
+        build(src)
+
+
+def test_default_method_at_an_unconstrained_variable_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = '''type Box a = | MkBox a
+class Tw a {
+  one : a → Nat
+}
+class Tw a => Up a {
+  upp : a → Nat
+  again : ∀ b. a → b → Nat = λ x y → one y
+}
+instance Tw Nat {
+  one = λ n → 7
+}
+instance Tw a => Tw (Box a) {
+  one = λ n → 70
+}
+instance Tw a => Up (Box a) {
+  upp = λ n → 1
+}
+let res : Nat = again (MkBox 0) 5
+'''
+    with pytest.raises(CodegenError, match='at a type variable other than the class variable'):
+        build(src)
+
+
+def test_constrained_function_as_a_value_in_a_default_without_own_evidence():
+    # The instancing module has a type error; the class module's evidence
+    # still gives `gen` its dictionary (it was an unapplied law).
+    cls = '''class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+let gen : ∀ a. Size a => a → Nat = λ x → size x
+let ap : ∀ a. (a → Nat) → a → Nat = λ f x → f x
+class Tw a {
+  one : a → Nat
+  asval : a → Nat = λ x → ap gen 0
+}
+'''
+    user = '''use Cc unqualified { Size, size, Tw, one, asval }
+type F = | FA
+instance Tw F {
+  one = λ b → 7
+}
+let bad : Nat = match True { | 0 → 1 | _ → 2 }
+'''
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert corpus[-1].type_env is None
+    assert evaluate(apply(corpus[-1].compiled['Test.inst_Tw_F_asval'], 0)) == 1
+
+
+def test_default_round_trips_through_glass_ir_across_modules():
+    from bootstrap.glass_ir_roundtrip import roundtrip_module
+    cls = '''class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+let gen : ∀ a. Size a => a → Nat = λ x → size x
+class Tw a {
+  one : a → Nat
+  atnat : a → Nat = λ x → gen 0
+}
+'''
+    user = ('use Cc unqualified { Size, size, Tw, one, atnat }\n'
+            'type F = | FA\ninstance Tw F {\n  one = λ b → 7\n}\n')
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    r = roundtrip_module(corpus[-1])
+    assert r.ok, (r.error, r.plan_differences)
+
+
+def test_a_default_that_does_not_check_quotes_its_error_across_modules():
+    # Cc type-checks as a module; only its default does not.  The instance
+    # in Test is refused with the default's own type error, not a guess
+    # at why Cc passed on no evidence.
+    from bootstrap.codegen import CodegenError
+    cls = ('class Tw a {\n  one : a → Nat\n'
+           '  again : a → Nat = λ x → match True { | 0 → one x | _ → one x }\n}\n')
+    user = ('use Cc unqualified { Tw, one, again }\ntype F = | A\n'
+            'instance Tw F {\n  one = λ b → 7\n}\n')
+    with pytest.raises(CodegenError, match="default of Cc.again: .*type error"):
+        build_corpus([('Cc', cls), ('Test', user)])
+
+
+def test_default_matching_bool_against_zero_is_now_refused():
+    # A trade-off, not a fix: this ill-typed default (the prelude's style
+    # before #133) compiled to the right answer by name at the class
+    # variable; with no evidence it is now refused, with its type error.
+    from bootstrap.codegen import CodegenError
+    src = """type F = | A | B
+class Eq2 a {
+  eq2 : a → a → Bool
+  neq2 : a → a → Bool = λ x y → match (eq2 x y) { | 0 → True | _ → False }
+}
+instance Eq2 F {
+  eq2 = λ x y → True
+}
+let r1 : Bool = neq2 A B
+"""
+    with pytest.raises(CodegenError, match="default of Test.neq2: .*type error"):
+        build(src)
+
+
+def test_method_level_constraint_is_refused():
+    # `Tw b` on ox's own type: no dictionary for it is ever passed, and an
+    # instance body's `one y` took the instance's own method (7 for 3).
+    from bootstrap.codegen import CodegenError
+    src = """type F = | A | B
+class Tw a {
+  one : a → Nat
+  ox : ∀ b. Tw b => a → b → Nat
+}
+instance Tw Nat {
+  one = (λ b → 3)
+  ox = (λ x y → 0)
+}
+instance Tw F {
+  one = (λ b → 7)
+  ox = λ x y → one y
+}
+let res : Nat = ox A 0
+"""
+    with pytest.raises(CodegenError, match="constraint in a method's own type is not supported"):
+        build(src)
+
+
+def test_unused_method_level_constraint_is_refused():
+    # Compiled correctly before (nothing uses ox); refused now with the
+    # class, as the docs say.
+    from bootstrap.codegen import CodegenError
+    src = """class Tw a {
+  one : a → Nat
+  ox : ∀ b. Tw b => a → b → Nat
+}
+let res : Nat = 1
+"""
+    with pytest.raises(CodegenError, match="constraint in a method's own type is not supported"):
+        build(src)

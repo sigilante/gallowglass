@@ -616,15 +616,50 @@ so future sessions can pick up where the current one stopped.)
       is refused (`_compile_mutual_scc` never passed dictionaries).
       (d) Constrained code in a module with any type error is a codegen
       error (it was compiled by guess before); the error quotes the type
-      error. (e) Inside a constrained instance, a call of its own method
-      at its own type is refused (it compiled to the element's method);
-      a class default's call of its own class's method at the class
-      variable is now compiled as the instance's method applied to its
-      context, decided from the default's evidence (carried to other
-      modules' instances as `_default_obligations`); a default with no
-      evidence (it does not type-check) in a constrained instance is a
-      codegen error. This fixed `neq` on the prelude's `Option`, `List`
-      and `Result`.
+      error. The exception is a default of a class from another module,
+      which uses the evidence that module carries (e). (e) Inside a
+      constrained instance, a call of its own method at its own type is
+      refused (it compiled to the element's method). In a class default,
+      the class variable is the instance's own type (DECISIONS.md §"A
+      class default's class variable is the instance's type"), decided
+      from the default's evidence, carried to other modules' instances as
+      `_default_obligations`: its own class's method there is the
+      instance's method applied to its context (this fixed `neq` on the
+      prelude's `Option`, `List` and `Result`), and another class's
+      method or a constrained-function call there takes that class's
+      instance at the instance's type (it took the context's dictionary
+      for the element: `one x` gave `Tw a`'s method in `Up (Box a)`). A
+      default that needs a dictionary and has no evidence for it is
+      refused, in any instance. An unconstrained instance took its own
+      method by name, which is wrong at a fixed type (`one 0` gave the
+      `Flag` instance's `one`, even for a well-typed default whose class
+      is in another module) but right at the class variable: an ill-typed
+      default used only there (a `Bool` matched against `0`) compiled
+      correctly before and is now refused (test:
+      `test_default_matching_bool_against_zero_is_now_refused`). A default has no evidence when it does not
+      type-check or is less general than its method's type (it fixes or
+      equates the method's type variables), or when its class's module
+      did not type-check; the error quotes the default's type error,
+      carried across modules. Such a default compiles where it needs no
+      dictionary. So a module with any type error refuses the defaults
+      that need a dictionary of the classes it declares, as it refuses
+      constrained code (d). A dictionary in a default at a type variable
+      other than the class variable is refused (it took the context's),
+      and so is a constraint in a class method's own type (`ox : ∀ b. Tw
+      b => a → b → Nat`): no call passed its dictionary, and an instance
+      body's `one y` took the instance's own method (7 for 3). That
+      refusal is for the whole class, so it also rejects classes that
+      compiled correctly before (the constraint unused, or the class
+      never instanced; test: `test_unused_method_level_constraint_is_refused`).
+      Recompiling explicit Glass IR still compiles a default's own-class
+      method use with no evidence by name; the round trip's PLAN
+      comparison checks it. Still open: a default calling a constrained
+      function over its own class (`again = λ x → helper x`, `helper :
+      Up a => …`) is refused, with a misleading `no instance Up Nat` (it
+      would need the instance's own dictionary while compiling it); and
+      Glass IR refuses to render a class whose default calls a
+      constrained function or another class's method (spec/01 §4.1), so
+      that module's round trip fails.
       (f) An instance outside its type's module whose own module did not
       type-check has no known head type and is not taken, even when it is
       for the right type. (g) A fully qualified instance head

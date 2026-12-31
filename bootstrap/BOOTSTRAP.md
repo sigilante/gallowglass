@@ -104,6 +104,7 @@ syntax (spec/06-surface-syntax.md).
 | Effect rows in types | Parsed and unified; closed rows enforced, row-less annotations not enforced as pure (AUDIT.md D12) |
 | Contracts (`\| pre`, `\| post`) | No solver in bootstrap |
 | Row-polymorphic records | Deferred post-1.0 |
+| Constraints in a class method's own type (`ox : ∀ b. Tw b => a → b → Nat`) | Refused at the class declaration: no call passes their dictionaries (AUDIT.md D14e) |
 
 > **Note:** Multi-file compilation (`use` imports) was completed in M12 and
 > typeclasses (including constrained-let codegen and call-site dict insertion)
@@ -112,7 +113,8 @@ syntax (spec/06-surface-syntax.md).
 >
 > Dictionaries are chosen from the type checker's evidence (M11.7, #133), so
 > constrained code must type-check: in a module with a type error it is a
-> codegen error that quotes the type error.  Each constraint names one type
+> codegen error that quotes the type error (a default of a class from
+> another module uses that module's evidence).  Each constraint names one type
 > variable; an instance context over several needs an applied head
 > (`Eq a, Eq b => Eq (Result a b)`), and constrained
 > functions cannot be mutually recursive yet (DECISIONS.md §"Dictionaries
