@@ -109,6 +109,15 @@ syntax (spec/06-surface-syntax.md).
 > typeclasses (including constrained-let codegen and call-site dict insertion)
 > were completed in M11/M12.1. Both are fully implemented in the bootstrap.
 > The table above reflects what remains genuinely excluded.
+>
+> Dictionaries are chosen from the type checker's evidence (M11.7, #133), so
+> constrained code must type-check: in a module with a type error it is a
+> codegen error that quotes the type error.  Each constraint names one type
+> variable, an instance context constrains only one, and constrained
+> functions cannot be mutually recursive yet (DECISIONS.md §"Dictionaries
+> chosen by type", AUDIT.md D14).  `compile_program` / `Compiler.compile`
+> handed such a program without evidence type-checks it itself, as one
+> module with no upstream types.
 
 ### 2.3 Effect Handling
 

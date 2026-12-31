@@ -1,0 +1,613 @@
+"""Dictionary resolution by type (#133).
+
+Which dictionary a constrained function or a class method receives is a
+fact about types: the instantiation of the callee's type variables at that
+use. These tests pin the cases the old heuristics got wrong (one
+dictionary per class, every instance chosen from the type of the first
+argument, no dictionaries for a constrained instance's own context) and
+the cases they got right, which must keep their PLAN.
+
+Every program here type-checks: the build is the one `bootstrap.build`
+runs, and each test asserts the typecheck passed.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
+
+import pytest
+
+from bootstrap.glass_ir_roundtrip import build_corpus, prelude_sources
+from dev.harness.eval import bevaluate as evaluate, apply
+
+
+CLASSES = '''\
+type Flag = | Off | On
+class Size a {
+  size : a → Nat
+}
+class Weight a {
+  weight : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+instance Size Flag {
+  size = λ f → 2
+}
+instance Weight Nat {
+  weight = λ n → 10
+}
+instance Weight Flag {
+  weight = λ f → 20
+}
+'''
+
+
+def build(src, prelude=False, module='Test'):
+    """Compile `src` as module `module` (after the prelude, if asked) and
+    return its compiled values.  Fails if any module did not type-check."""
+    sources = (prelude_sources() if prelude else []) + [(module, src)]
+    corpus = build_corpus(sources)
+    for mb in corpus:
+        assert mb.type_env is not None, f'{mb.module} did not type-check'
+    return corpus[-1].compiled
+
+
+def value(src, name, prelude=False):
+    return evaluate(build(src, prelude)[f'Test.{name}'])
+
+
+# ---------------------------------------------------------------------------
+# What the heuristics got wrong
+# ---------------------------------------------------------------------------
+
+def test_two_constraints_on_one_class_get_two_dictionaries():
+    src = CLASSES + '''\
+let second : ∀ a b. Size a => Size b => a → b → Nat = λ x y → size y
+let t1 : Nat = second 0 On
+let t2 : Nat = second On 0
+'''
+    assert value(src, 't1') == 2
+    assert value(src, 't2') == 1
+
+
+def test_constraints_on_different_variables_take_their_own_instances():
+    src = CLASSES + '''\
+let w2 : ∀ a b. Size a => Weight b => a → b → Nat = λ x y → weight y
+let tt : Nat = w2 0 On
+'''
+    assert value(src, 'tt') == 20
+
+
+def test_constrained_variable_need_not_be_the_first_argument():
+    src = CLASSES + '''\
+let sz2 : ∀ a. Size a => Nat → a → Nat = λ n x → size x
+let tt : Nat = sz2 0 On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_function_passes_its_dictionaries_on():
+    src = CLASSES + '''\
+let second : ∀ a b. Size a => Size b => a → b → Nat = λ x y → size y
+let outer : ∀ a b. Size a => Size b => a → b → Nat = λ x y → second x y
+let tt : Nat = outer 0 On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_instance_receives_its_context():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.List unqualified { List, Nil, Cons }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let t1 : Bool = same (Cons 1 Nil) (Cons 1 Nil)
+let t2 : Bool = same (Cons 1 Nil) (Cons 2 Nil)
+'''
+    assert value(src, 't1', prelude=True) == 1
+    assert value(src, 't2', prelude=True) == 0
+
+
+def test_single_constraint_passed_on():
+    src = CLASSES + '''\
+let m1 : ∀ a. Size a => a → Nat = λ x → size x
+let m2 : ∀ a. Size a => a → Nat = λ x → m1 x
+let tt : Nat = m2 On
+'''
+    assert value(src, 'tt') == 2
+
+
+# ---------------------------------------------------------------------------
+# What they got right, and must keep
+# ---------------------------------------------------------------------------
+
+def test_single_constraint_call():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let t1 : Nat = measure 0
+let t2 : Nat = measure On
+'''
+    assert value(src, 't1') == 1
+    assert value(src, 't2') == 2
+
+
+SUPER = '''\
+class Eqn a {
+  eqn : a → a → Nat
+}
+class Eqn a => Ordn a {
+  ltn : a → a → Nat
+}
+instance Eqn Nat {
+  eqn = λ x y → 7
+}
+instance Ordn Nat {
+  ltn = λ x y → 8
+}
+'''
+
+
+def test_superclass_beside_its_subclass_is_one_dictionary():
+    src = SUPER + '''\
+let le : ∀ a. Ordn a => Eqn a => a → a → Nat = λ x y → eqn x y
+let tt : Nat = le 3 4
+'''
+    compiled = build(src)
+    # One Eqn method, one Ordn method, two arguments.
+    assert compiled['Test.le'].arity == 4
+    assert evaluate(compiled['Test.tt']) == 7
+
+
+def test_constrained_instance_inside_constrained_function():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let tt : Bool = same 4 4
+'''
+    assert value(src, 'tt', prelude=True) == 1
+
+
+# ---------------------------------------------------------------------------
+# What evidence makes possible, and what it refuses
+# ---------------------------------------------------------------------------
+
+def test_method_at_a_concrete_type_inside_a_constrained_function():
+    # `size 0` is Size Nat whatever `a` is; the old binding by method name
+    # gave it the `Size a` dictionary.
+    src = CLASSES + '''\
+let fixed : ∀ a. Size a => a → Nat = λ x → size 0
+let tt : Nat = fixed On
+'''
+    assert value(src, 'tt') == 1
+
+
+def test_method_at_a_concrete_type_outside_any_constraint():
+    src = CLASSES + '''\
+let tt : Nat = size On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_function_passed_as_a_value():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let at_on : (Flag → Nat) → Nat = λ f → f On
+let tt : Nat = at_on measure
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_function_from_another_module():
+    lib = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+'''
+    user = '''\
+use Lib unqualified { Flag, On, Off, measure }
+let tt : Nat = measure On
+'''
+    corpus = build_corpus([('Lib', lib), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.tt']) == 2
+
+
+def test_method_sharing_a_name_with_a_top_level_function():
+    # The Core.Nat idiom (`class Add a { add }` beside `let add`, #128):
+    # inside a function constrained by the class the name is the method.
+    src = '''\
+type Flag = | Off | On
+let bump : Nat → Nat = λ n → 7
+class Bump a {
+  bump : a → Nat
+}
+instance Bump Nat {
+  bump = bump
+}
+instance Bump Flag {
+  bump = λ f → 9
+}
+let via : ∀ a. Bump a => a → Nat = λ x → bump x
+let t1 : Nat = via 0
+let t2 : Nat = via On
+'''
+    assert value(src, 't1') == 7
+    assert value(src, 't2') == 9
+
+
+def test_class_default_calling_a_constrained_function():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+class Q a {
+  base : a → Nat
+  extra : a → Nat
+    = λ x → measure On
+}
+instance Q Nat {
+  base = λ x → x
+}
+'''
+    compiled = build(src)
+    assert evaluate(apply(compiled['Test.inst_Q_Nat_extra'], 5)) == 2
+
+
+def test_instance_context_with_unsolved_type_arguments():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Result unqualified { Result, Ok, Err }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let t1 : Bool = same (Ok 1) (Ok 1)
+let t2 : Bool = same (Ok 1) (Ok 2)
+'''
+    assert value(src, 't1', prelude=True) == 1
+    assert value(src, 't2', prelude=True) == 0
+
+
+def _typecheck(src):
+    from bootstrap.lexer import lex
+    from bootstrap.parser import parse
+    from bootstrap.scope import resolve
+    from bootstrap.typecheck import typecheck_with_evidence
+    resolved, env = resolve(parse(lex(src, '<t>'), '<t>'), 'Test', {}, '<t>')
+    return typecheck_with_evidence(resolved, env, 'Test', '<t>')
+
+
+def test_a_constrained_variable_the_body_fixes_is_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = CLASSES + '''\
+let bad : ∀ a. Size a => a → Nat = λ x → match x { | On → 1 | Off → 0 }
+'''
+    with pytest.raises(TypecheckError, match="'a' of 'bad' is not polymorphic"):
+        _typecheck(src)
+
+
+def test_constrained_variables_the_body_equates_are_a_type_error():
+    from bootstrap.typecheck import TypecheckError
+    src = CLASSES + '''\
+let both : ∀ c. c → c → Nat = λ p q → 0
+let bad : ∀ a b. Size a => Size b => a → b → Nat = λ x y → both x y
+'''
+    with pytest.raises(TypecheckError, match="'a' and 'b' of 'bad' are not independent"):
+        _typecheck(src)
+
+
+def test_ill_typed_constrained_code_reports_the_type_error():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let oops : Nat = measure 0 0
+'''
+    with pytest.raises(CodegenError, match="'Test.measure' needs dictionary "
+                       "evidence .* type error: cannot unify"):
+        build_corpus([('Test', src)])
+
+
+def test_instance_context_over_two_variables_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+type Two a b = | MkTwo a b
+instance Size a, Weight b => Size Two {
+  size = λ t → 0
+}
+'''
+    with pytest.raises(CodegenError, match='more than one type variable'):
+        build(src)
+
+
+def test_instance_assuming_equal_type_arguments_refuses_unequal_ones():
+    from bootstrap.codegen import CodegenError
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Result unqualified { Result, Ok, Err }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let tt : Bool = same (Ok 1) (Err "x")
+'''
+    with pytest.raises(CodegenError, match='assumes its type arguments are one type'):
+        build(src, prelude=True)
+
+
+def test_compile_program_alone_resolves_a_bare_method_call():
+    # No constrained let in the module: compile_program still type-checks
+    # it, because it declares a class (the path CLAUDE.md shows).
+    from bootstrap.lexer import lex
+    from bootstrap.parser import parse
+    from bootstrap.scope import resolve
+    from bootstrap.codegen import compile_program
+    src = CLASSES + '''\
+let tt : Nat = size On
+'''
+    resolved, _ = resolve(parse(lex(src, '<t>'), '<t>'), 'Test', {}, '<t>')
+    assert evaluate(compile_program(resolved, 'Test')['Test.tt']) == 2
+
+
+def test_a_default_that_does_not_check_quotes_its_type_error():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+class Q a {
+  base : a → Nat
+  extra : a → Nat
+    = λ x → measure On On
+}
+instance Q Nat {
+  base = λ x → x
+}
+'''
+    with pytest.raises(CodegenError, match='for the default of Test.extra: .*type error'):
+        build(src)
+
+
+# ---------------------------------------------------------------------------
+# Cases a review found (Gnome)
+# ---------------------------------------------------------------------------
+
+BOX = CLASSES + 'type Box a = | MkBox a\n'
+
+
+def test_method_at_a_fixed_type_inside_a_constrained_instance():
+    # `size 0` is Size Nat, not the instance's `Size a` context.
+    src = BOX + '''\
+instance Size a => Size Box {
+  size = λ bx → size 0
+}
+let tt : Nat = size (MkBox On)
+'''
+    assert value(src, 'tt') == 1
+
+
+def test_same_named_types_in_two_modules_take_their_own_instances():
+    lib = CLASSES + '''\
+type Tee = | Ta
+instance Size Tee {
+  size = λ t → 5
+}
+let mk : Tee = Ta
+'''
+    user = '''\
+use Lib unqualified { Size, size, Tee, mk }
+type Tee = | Ub
+instance Size Tee {
+  size = λ t → 6
+}
+let t1 : Nat = size mk
+let t2 : Nat = size Ub
+'''
+    corpus = build_corpus([('Lib', lib), ('Test', user)])
+    assert evaluate(corpus[-1].compiled['Test.t1']) == 5
+    assert evaluate(corpus[-1].compiled['Test.t2']) == 6
+
+
+@pytest.mark.parametrize('arms', ['| Aa → 0 | Bb → 0 | Cc n → size xx',
+                                  '| Aa → 0 | _ → size xx'])
+def test_dictionary_used_in_a_field_or_wildcard_arm(arms):
+    src = CLASSES + f'''\
+type TT = | Aa | Bb | Cc Nat
+let go : ∀ a. Size a => a → TT → Nat = λ xx tq → match tq {{ {arms} }}
+let tt : Nat = go On (Cc 3)
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_code_matching_on_an_imported_type():
+    src = '''\
+use Core.Nat unqualified { Eq, eq }
+use Core.Option unqualified { Option, Some, None }
+let is : ∀ a. Eq a => a → Option a → Nat = λ x o → match o { | None → 0 | Some v → 1 }
+let tt : Nat = is 3 (Some 3)
+'''
+    assert value(src, 'tt', prelude=True) == 1
+
+
+def test_dictionary_passed_on_from_a_lifted_lambda():
+    src = CLASSES + '''\
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let apf : (Nat → Nat) → Nat = λ f → f 0
+let go : ∀ a. Size a => a → Nat = λ x → apf (λ n → measure x)
+let tt : Nat = go On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_recursive_constrained_function_passes_its_dictionary():
+    src = CLASSES + '''\
+let go : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → go k x }
+let tt : Nat = go 3 On
+'''
+    assert value(src, 'tt') == 2
+
+
+def test_constrained_mutual_recursion_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+let ev : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → od k x }
+let od : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → 0 | k → ev k x }
+'''
+    with pytest.raises(CodegenError, match='constrained mutual recursion is not supported'):
+        build(src)
+
+
+def test_constrained_instance_recursing_at_its_own_type_is_refused():
+    from bootstrap.codegen import CodegenError
+    src = CLASSES + '''\
+type Ls a = | Ni | Co a (Ls a)
+instance Size a => Size Ls {
+  size = λ xs → match xs { | Ni → 100 | Co h tl → size tl }
+}
+'''
+    with pytest.raises(CodegenError, match='cannot yet call its own method'):
+        build(src)
+
+
+def test_superclass_method_at_the_instance_type_inside_an_instance():
+    # Instance bodies are checked at the instance's type, so `eqq p q`
+    # on boxes is Eqq Box, not the element's Eqq Nat.
+    src = BOX + '''\
+class Eqq a {
+  eqq : a → a → Nat
+}
+class Eqq a => Ordd a {
+  ltt : a → a → Nat
+}
+instance Eqq Nat {
+  eqq = λ x y → 1
+}
+instance Ordd Nat {
+  ltt = λ x y → 2
+}
+instance Eqq Box {
+  eqq = λ x y → 9
+}
+instance Ordd a => Ordd Box {
+  ltt = λ p q → eqq p q
+}
+let tt : Nat = ltt (MkBox 0) (MkBox 0)
+'''
+    assert value(src, 'tt') == 9
+
+
+def test_same_named_classes_in_two_modules_keep_their_instances():
+    lib = '''class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → %d
+}
+let %s : ∀ a. Size a => a → Nat = λ x → size x
+'''
+    user = '''use A unqualified { m1 }
+use B unqualified { m2 }
+let t1 : Nat = m1 0
+let t2 : Nat = m2 0
+'''
+    corpus = build_corpus([('A', lib % (1, 'm1')), ('B', lib % (2, 'm2')),
+                           ('Test', user)])
+    assert evaluate(corpus[-1].compiled['Test.t1']) == 1
+    assert evaluate(corpus[-1].compiled['Test.t2']) == 2
+    own = (lib % (2, 'mm')) + '''use A unqualified { m1 }
+let tt : Nat = m1 0
+'''
+    corpus = build_corpus([('A', lib % (1, 'm1')), ('Test', own)])
+    assert evaluate(corpus[-1].compiled['Test.tt']) == 1
+
+
+# ---------------------------------------------------------------------------
+# Cases the pre-merge review found (Witchhunter)
+# ---------------------------------------------------------------------------
+
+_A = '''type Flag = | Off | On
+class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+'''
+_B = 'type Flag = | Lo | Hi\n'
+_D = '''use A unqualified { Size, size, Flag }
+instance Size Flag {
+  size = λ f → 2
+}
+'''
+_E = '''use A unqualified { Size, size }
+use B unqualified { Flag, Lo, Hi }
+instance Size Flag {
+  size = λ f → 33
+}
+'''
+_C = '''use A unqualified { Size, size, On }
+use B unqualified { Hi }
+use D
+use E
+let t1 : Nat = size On
+let t2 : Nat = size Hi
+let ms : ∀ a. Size a => a → Nat = λ x → size x
+let t3 : Nat = ms Hi
+let t4 : Nat = ms On
+'''
+
+
+@pytest.mark.parametrize('order', [['D', 'E'], ['E', 'D']])
+def test_orphan_instances_for_same_named_types(order):
+    mods = {'D': _D, 'E': _E}
+    corpus = build_corpus([('A', _A), ('B', _B)] + [(m, mods[m]) for m in order]
+                          + [('C', _C)])
+    got = {k: evaluate(corpus[-1].compiled[f'C.{k}']) for k in ['t1', 't2', 't3', 't4']}
+    assert got == {'t1': 2, 't2': 33, 't3': 33, 't4': 2}
+
+
+def test_orphan_instance_for_another_type_is_not_taken():
+    from bootstrap.codegen import CodegenError
+    user = '''use A unqualified { Size, size, On }
+use E
+let t1 : Nat = size On
+'''
+    with pytest.raises(CodegenError, match='no instance Size Flag'):
+        build_corpus([('A', _A), ('B', _B), ('E', _E), ('C', user)])
+
+
+def test_instance_of_a_user_class_for_an_imported_type():
+    src = '''\
+use Core.List unqualified { List, Nil, Cons }
+use Core.Option unqualified { Option, Some, None }
+class Size a {
+  size : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+instance Size List {
+  size = λ l → match l { | Nil → 0 | Cons h t → 5 }
+}
+instance Size Option {
+  size = λ o → match o { | None → 0 | Some v → 6 }
+}
+let ff : ∀ a. Size a => a → Nat = λ x → size x
+let t1 : Nat = ff (Cons 1 Nil)
+let t2 : Nat = ff 0
+let t3 : Nat = ff (Some 1)
+'''
+    assert [value(src, t, prelude=True) for t in ['t1', 't2', 't3']] == [5, 1, 6]
+
+
+def test_kernel_class_method_on_prelude_lists():
+    # The kernel's prelude used to pin nullary constructors (AUDIT D15).
+    from bootstrap.jupyter_kernel import GallowglassEvaluator
+    ev = GallowglassEvaluator()
+    for cell in ['use Core.List unqualified { List, Nil, Cons }',
+                 'use Core.Nat unqualified { Eq, eq }']:
+        assert ev.eval_cell(cell).error is None
+    assert ev.eval_cell('match Nil { | Nil → 7 | Cons _ _ → 8 }').value_text == '7'
+    assert ev.eval_cell('eq (Cons 1 Nil) (Cons 1 Nil)').value_text == 'True'
+    assert ev.eval_cell('eq (Cons 1 Nil) (Cons 2 Nil)').value_text == 'False'
+
+
+def test_orphan_instance_from_a_module_that_did_not_type_check():
+    # Its head type is unknown, so it is not taken for another module's type.
+    from bootstrap.codegen import CodegenError
+    broken = _E + 'let broken : Nat = Lo 5\n'
+    user = '''use A unqualified { Size, size, On }
+use E
+let t1 : Nat = size On
+'''
+    with pytest.raises(CodegenError, match='no instance Size Flag'):
+        build_corpus([('A', _A), ('B', _B), ('E', broken), ('C', user)])

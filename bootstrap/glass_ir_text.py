@@ -250,6 +250,8 @@ class Printer:
         if isinstance(t, A.TyConstrained):
             cs = ', '.join(c + ''.join(' ' + self._atom_type(a, qualify) for a in args)
                            for c, args in t.constraints)
+            if len(t.constraints) > 1:
+                cs = f'({cs})'          # the parser's grouped form
             return f'{cs} => {self.ast_type(t.ty, qualify)}'
         raise GlassIRPrintError(f'unprintable type {type(t).__name__}')
 
@@ -506,6 +508,8 @@ def render_scheme(scheme: Any, qualify_effect=None) -> str:
     if scheme.constraints:
         cs = ', '.join(c + ''.join(' ' + atom(a) for a in args)
                        for c, args in scheme.constraints)
+        if len(scheme.constraints) > 1:
+            cs = f'({cs})'              # the parser's grouped form
         body = f'{cs} => {body}'
     if order:
         return f'∀ {" ".join(rename[v] for v in order)}. {body}'

@@ -29,8 +29,8 @@ caller, different code at runtime.
 
 This notebook covers the built-in `Eq` (equality), `Ord` (ordering), \
 and `Show` (rendering) classes, shows how to define instances for \
-your own types, and explains the one mechanical wrinkle the \
-bootstrap currently has around dispatch.
+your own types, and shows how to write a function that works for \
+any type with an instance.
 
 This lesson assumes you've worked through \
 `01-hello-gallowglass.ipynb` — declarations, types, ADTs, pattern \
@@ -40,12 +40,14 @@ matching.'''),
            'Bring `Eq` and the method `eq` into scope from `Core.Nat`:'),
     ('code', 'use Core.Nat unqualified { Eq, eq }'),
 
-    ('md', 'To call a class method, define a **constrained wrapper**. '
-           'In the bootstrap, class-method dispatch only fires when '
-           'the call goes through a `let` whose type carries the '
-           'constraint (`Eq a =>`); bare calls like `eq 5 5` surface '
-           'as `unbound variable` codegen errors. The wrapper makes '
-           'the dispatch fire:'),
+    ('md', 'At a type the compiler knows, a class method is an '
+           'ordinary call: the typechecker sees `Nat` and picks the '
+           '`Eq Nat` instance.'),
+    ('code', 'eq 5 5'),
+
+    ('md', 'To write a function that works for *any* type with an '
+           '`Eq` instance, put the constraint in its type (`Eq a =>`). '
+           'Each caller passes the instance for the type it uses:'),
     ('code', 'let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y'),
     ('code', 'same 5 5'),
     ('code', 'same 5 7'),
@@ -54,7 +56,8 @@ matching.'''),
            'The kernel\'s type-driven renderer already gives nice '
            'output for `42` or `True` without going through `Show`. '
            'But if you want to call `show` explicitly — say, to '
-           'embed a rendered value in a string — define a wrapper:'),
+           'embed a rendered value in a string — call it directly, '
+           'or through a function constrained by `Show`:'),
     ('code', 'use Core.Text { Show, show }'),
     ('code', 'let display : ∀ a. Show a => a → Text = λ x → show x'),
     ('code', 'display 42'),
@@ -83,7 +86,7 @@ matching.'''),
 
     ('md', '## Built-in: `Ord`\n\n'
            '`Ord` extends `Eq` (it has `Eq` as a superclass). Bring '
-           'it into scope and define a `less` wrapper:'),
+           'it into scope and define a generic `less`:'),
     ('code', 'use Core.Nat unqualified { Ord, lt }'),
     ('code', 'let less : ∀ a. Ord a => a → a → Bool = λ x y → lt x y'),
     ('code', 'less 3 5'),

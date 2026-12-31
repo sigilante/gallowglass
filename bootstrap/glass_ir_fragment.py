@@ -118,8 +118,14 @@ def collect_refs(node: Any, refs: Refs) -> Refs:
     if isinstance(node, A.ExprVar):
         refs.values.add('.'.join(node.name.parts))
     elif isinstance(node, A.ExprDictArg):
-        if isinstance(node.expr, A.ExprVar):
-            refs.bundles.add('.'.join(node.expr.name.parts))
+        # `[X.inst_C_T [sub]…]` names an instance (and its context's
+        # dictionaries); `[d]` names a dictionary parameter, not a global.
+        e = node.expr
+        while isinstance(e, A.ExprApp):
+            collect_refs(e.arg, refs)
+            e = e.fun
+        if isinstance(e, A.ExprVar) and len(e.name.parts) > 1:
+            refs.bundles.add('.'.join(e.name.parts))
         return refs
     elif isinstance(node, A.PatCon):
         refs.constructors.add('.'.join(node.name.parts))

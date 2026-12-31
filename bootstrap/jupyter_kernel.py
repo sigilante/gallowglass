@@ -389,10 +389,9 @@ class GallowglassEvaluator:
         the signal to fall back to program mode. Other pipeline errors
         raise ``_CellError`` with a structured envelope.
 
-        Pipeline includes typechecking so class-method calls (``show``,
-        ``eq``, ``compare``, …) get their dictionary args inserted at
-        codegen time. Without the typecheck, ``show 42`` would surface
-        as a codegen ``unbound variable`` error.
+        Pipeline includes typechecking, whose evidence tells codegen
+        which dictionary each class-method call (``show``, ``eq``, …)
+        and constrained call takes.
         """
         filename = f'<cell {cell_name}>'
         try:
@@ -592,20 +591,22 @@ class GallowglassEvaluator:
           type-driven value renderer to look up constructor schemes
           and substitute field types from a constructor's
           instantiation.
-        * ``expr_types`` (``id(expr)`` → MonoType) — used by codegen
-          to insert dictionary arguments at constrained call sites;
-          without it, class-method calls surface as ``unbound
-          variable`` codegen errors.
+        * ``expr_types`` (``id(expr)`` → MonoType) — the type of every
+          subexpression.  The dictionary evidence codegen needs is kept
+          on ``self._evidence``.
 
         Both maps include the prelude priors merged in, so the
         renderer can resolve types defined in any ``Core.*`` module.
         """
-        type_env, _tc, expr_types = _typecheck_capture(
+        type_env, _tc, expr_types, evidence = _typecheck_capture(
             resolved, env, self.module, filename,
             prior_te=self.prelude.type_env,
             prior_tc=self.prelude.type_constructors,
             record_expr_types=True,
+            prior_method_class=self.prelude.method_class,
+            prior_class_supers=self.prelude.class_supers,
         )
+        self._evidence = evidence
         return type_env, expr_types or {}
 
     def _compile_with_prelude(self, resolved, expr_types: dict) -> tuple:
@@ -627,6 +628,9 @@ class GallowglassEvaluator:
             pre_class_constraints=self.prelude.class_constraints,
             pre_con_info=self.prelude.con_info,
             expr_types=expr_types,
+            evidence=getattr(self, '_evidence', None),
+            pre_constrained=self.prelude.constrained,
+            pre_inst_contexts=self.prelude.inst_contexts,
         )
         compiled = compiler.compile(resolved)
         return compiler, compiled

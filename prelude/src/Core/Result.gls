@@ -64,9 +64,9 @@ let bind_result : ∀ a b c. Result a b → (a → Result c b) → Result c b
   }
 
 -- Note: single constraint Eq a covers both Ok and Err fields.
--- A dual-constraint (Eq a, Eq b =>) would require distinct dict-param
--- names for same-class constraints, which the bootstrap compiler does not
--- yet support.  This instance is correct when a ~ b.
+-- A two-variable context (Eq a, Eq b => Eq (Result a b)) needs applied
+-- instance heads, which the bootstrap does not support yet (#133); it
+-- refuses a use of this instance unless a ~ b (or one is never fixed).
 instance Eq a => Eq Result {
   eq = λ x y → match x {
     | Ok  a → match y { | Ok  b → eq a b | Err _ → False }

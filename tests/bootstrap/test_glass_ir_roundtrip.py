@@ -650,3 +650,81 @@ def test_verify_rejects_a_misqualified_effect_op_type():
     text = frags['Compiler.Counter'].full_text()
     assert fr.verify(text).ok
     assert fr.verify(text.replace('tick : Nat', 'tick : Evil.Nat', 1)).status == 'fail'
+
+
+# ---------------------------------------------------------------------------
+# Dictionaries chosen by type (#133)
+# ---------------------------------------------------------------------------
+
+DICT_SHAPES = '''type Flag = | Off | On
+class Size a {
+  size : a → Nat
+}
+class Weight a {
+  weight : a → Nat
+}
+instance Size Nat {
+  size = λ n → 1
+}
+instance Size Flag {
+  size = λ f → 2
+}
+instance Weight Flag {
+  weight = λ f → 20
+}
+let second : ∀ a b. Size a => Size b => a → b → Nat = λ x y → size y
+let outer : ∀ a b. Size a => Size b => a → b → Nat = λ x y → second x y
+let w2 : ∀ a b. Size a => Weight b => a → b → Nat = λ x y → weight y
+let fixed : ∀ a. Size a => a → Nat = λ x → size 0
+let lifted : ∀ a b. Size a => Size b => a → b → Nat = λ x y → (λ z → size z) y
+let measure : ∀ a. Size a => a → Nat = λ x → size x
+let at_on : (Flag → Nat) → Nat = λ f → f On
+let t1 : Nat = second 0 On
+let t2 : Nat = outer On 0
+let t3 : Nat = w2 0 On
+let t4 : Nat = size On
+let t5 : Nat = at_on measure
+let apf : (Nat → Nat) → Nat = λ f → f 0
+let via_lambda : ∀ a. Size a => a → Nat = λ x → apf (λ n → measure x)
+let rec_go : ∀ a. Size a => Nat → a → Nat = λ n x → match n { | 0 → size x | k → rec_go k x }
+'''
+
+NESTED = '''use Core.Nat unqualified { Eq, eq, Ord, lt }
+use Core.List unqualified { List, Nil, Cons }
+use Core.Option unqualified { Option, Some, None }
+let same : ∀ a. Eq a => a → a → Bool = λ x y → eq x y
+let tt : Bool = same (Cons 1 Nil) (Cons 1 Nil)
+let is : ∀ a. Eq a => a → Option a → Bool = λ x o → match o { | None → False | Some v → eq v x }
+type Box a = | MkBox a
+instance Eq a => Eq Box {
+  eq = λ p q → match p { | MkBox v → eq 0 1 }
+}
+instance Ord a => Ord Box {
+  lt = λ p q → match p { | MkBox x → match q { | MkBox y → lt x y } }
+}
+'''
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+def test_dictionaries_chosen_by_type_round_trip(dialect):
+    with _using(dialect):
+        corpus = build_corpus([('Compiler', DICT_SHAPES)])
+        mb, store = corpus[0], _store(corpus)
+        rt = roundtrip_module(mb)
+        assert rt.ok, rt
+        # Two dictionaries of one class, each projected by its own name.
+        assert 'size_b.size y' in rt.text
+        assert 'Compiler.second [size_a] [size_b]' in rt.text
+        fr = FragmentRenderer(corpus, store)
+        for focus, decls in fr.units(mb):
+            assert check_fragment(fr.render(mb, focus, decls), mb, store).ok, focus
+
+
+@pytest.mark.parametrize('dialect', DIALECTS)
+def test_nested_instance_dictionary_round_trips(dialect):
+    with _using(dialect):
+        corpus = build_corpus(prelude_sources() + [('Compiler', NESTED)])
+        mb = corpus[-1]
+        rt = roundtrip_module(mb)
+        assert rt.ok, rt
+        assert '[Core.List.inst_Eq_List [Core.Nat.inst_Eq_Nat]]' in rt.text

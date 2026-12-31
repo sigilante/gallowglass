@@ -586,6 +586,40 @@ so future sessions can pick up where the current one stopped.)
       helper jets in `bplan.py` still shadow their GLS definitions, the
       same class of gap at helper level. (PR: fix/stale-emit-jet)
 
+- [ ] **D14. Gaps left by dictionaries chosen by type (#133).** The
+      bootstrap now takes every dictionary from the type checker's
+      evidence (DECISIONS.md §"Dictionaries chosen by type"). Still open:
+      (a) the self-hosting compiler (`cg_compile_constrained_app`,
+      `Compiler.gls`) has no type checker and chooses every constraint's
+      instance from the first argument, so it would miscompile the
+      multi-variable cases the bootstrap compiles; no self-host fixture
+      uses them. (b) Instance contexts over more than one type variable
+      are refused, and `Eq Result` / `Show Pair` are used only where
+      their type arguments are one type. (c) Constrained mutual recursion
+      is refused (`_compile_mutual_scc` never passed dictionaries).
+      (d) Constrained code in a module with any type error is a codegen
+      error (it was compiled by guess before); the error quotes the type
+      error. (e) Inside a constrained instance, a call of its own method
+      at its own type is refused (it compiled to the element's method).
+      (f) An instance outside its type's module whose own module did not
+      type-check has no known head type and is not taken, even when it is
+      for the right type. (g) A fully qualified instance head
+      (`instance Size Core.List.List`) is refused, as before #133.
+
+- [ ] **D15. Pin-wrapped builds pin nullary constructors.**
+      `build_modules(pin_wrap=True)` wraps every value in a pin, nullary
+      constructors (nats) included, and passes the pinned values on as
+      `pre_compiled`, so downstream code matches on `<0>` instead of `0`.
+      The notebook kernel and MCP server did the same in `load_prelude`
+      (`match Nil { | Nil → 7 | Cons _ _ → 8 }` gave 0 in the kernel at
+      17a0816, and after #133 `eq (Cons 1 Nil) (Cons 1 Nil)` gave
+      `False`); `load_prelude` now leaves nats unpinned (test:
+      `test_kernel_class_method_on_prelude_lists`), which changes the
+      PinIds the MCP server reports for nullary prelude constructors
+      (`Core.List.Nil`) and for snippets that reference them. Open:
+      `build_modules(pin_wrap=True)` (`bootstrap/build_prelude.py`), whose
+      pinned outputs other tests pin.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,

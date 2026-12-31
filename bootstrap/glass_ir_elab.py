@@ -136,6 +136,20 @@ def _dict_names(entries, used: set) -> list:
     return out
 
 
+def _dict_map(dl: list, kind: str) -> dict:
+    """Dictionary names in scope: by method fq (an instance body's by-name
+    uses), and by ('dict', class, var) for a let's parameters or
+    ('ctx', class) for an instance's context (uses through evidence)."""
+    out: dict = {m: g.name for g in dl for m in g.method_fqs}
+    for g in dl:
+        if kind == 'ctx':
+            out[('ctx', g.class_fq)] = g.name
+        else:
+            var = next((t.name for t in g.args if isinstance(t, A.TyVar)), None)
+            out[('dict', g.class_fq, var)] = g.name
+    return out
+
+
 class Elaborator:
     """Rewrites one module's resolved declarations using the ElabLog of
     the compile that produced its PLAN."""
@@ -186,6 +200,16 @@ class Elaborator:
             if kind is None:
                 return e
             k, name, val = kind
+            if k == 'method':
+                # A class method whose dictionary codegen chose by type.
+                return self.method_use(e, val, dicts)
+            if k == 'dicts':
+                # A constrained global used as a value, with its dictionaries.
+                out: Any = e
+                for ev in val:
+                    out = A.ExprApp(out, A.ExprDictArg(
+                        self.dict_expr(ev, dicts, e.loc), e.loc), e.loc)
+                return out
             if k == 'local' and fq in dicts:
                 return A.ExprDictProj(dicts[fq], fq.rsplit('.', 1)[-1], e.loc)
             if k == 'global':
@@ -208,15 +232,46 @@ class Elaborator:
                 args.reverse()
                 head = rec(node)
                 out = head
-                for class_fq, chosen in call:
+                for ev in call:
                     out = A.ExprApp(out, A.ExprDictArg(
-                        A.ExprVar(A.QualName(self.bundle(class_fq, chosen).split('.'),
-                                             e.loc), e.loc), e.loc), e.loc)
+                        self.dict_expr(ev, dicts, e.loc), e.loc), e.loc)
                 for a in args:
                     out = A.ExprApp(out, rec(a), e.loc)
                 return out
             return A.ExprApp(rec(e.fun), rec(e.arg), e.loc)
         return _map_children(e, rec)
+
+    def dict_expr(self, ev: tuple, dicts: dict, loc) -> Any:
+        """The expression inside `[…]` for dictionary evidence `ev`
+        (codegen `_resolve_dict`): a dictionary parameter's name, or an
+        instance applied to the dictionaries its context takes."""
+        if ev[0] == 'param':
+            _k, class_fq, var, _names = ev
+            name = dicts.get(('dict', class_fq, var)) or dicts.get(('ctx', class_fq))
+            if name is None:
+                raise ElaborationError(f'no dictionary parameter for {class_fq} {var}')
+            return A.ExprVar(A.QualName([name], loc), loc)
+        _k, class_fq, keys, subs = ev
+        out: Any = A.ExprVar(A.QualName(self.bundle(class_fq, keys).split('.'), loc), loc)
+        for sub in subs:
+            out = A.ExprApp(out, A.ExprDictArg(self.dict_expr(sub, dicts, loc), loc), loc)
+        return out
+
+    def method_use(self, e: Any, ev: tuple, dicts: dict) -> Any:
+        """A class method used through evidence: `d.m` for a parameter,
+        the instance's method global (applied to its context's
+        dictionaries) for an instance."""
+        method = str(e.name).rsplit('.', 1)[-1]
+        if ev[0] == 'param':
+            name = self.dict_expr(ev, dicts, e.loc).name.parts[0]
+            return A.ExprDictProj(name, method, e.loc)
+        _k, class_fq, keys, subs = ev
+        methods = self.c._class_methods.get(class_fq, [])
+        key = keys[methods.index(method)]
+        out: Any = A.ExprVar(A.QualName(key.split('.'), e.loc), e.loc)
+        for sub in subs:
+            out = A.ExprApp(out, A.ExprDictArg(self.dict_expr(sub, dicts, e.loc), e.loc), e.loc)
+        return out
 
     def bundle(self, class_fq: str, chosen: list) -> str:
         """`X.inst_C_T` such that expanding it gives exactly `chosen`."""
@@ -267,7 +322,7 @@ class Elaborator:
                 return ElaboratedLet(dataclasses.replace(
                     d, body=self.expr(d.body, {}, None)), [])
             dl = _dict_names(entries, _local_names(d.body))
-            dmap = {m: g.name for g in dl for m in g.method_fqs}
+            dmap = _dict_map(dl, 'dict')
             body = self.expr(d.body, dmap, None)
             binders = [A.PatVar(g.name, d.loc) for g in dl]
             if isinstance(body, A.ExprLam):
@@ -281,7 +336,7 @@ class Elaborator:
             bundle = f'{self.module}.inst_{d.class_name}_{type_key}'
             entries = self.log.insts.get(id(d), [])
             dl = _dict_names(entries, _local_names([m.body for m in d.members]))
-            dmap = {m: g.name for g in dl for m in g.method_fqs}
+            dmap = _dict_map(dl, 'ctx')
             inst = (bundle, class_fq.rsplit('.', 1)[0])
             members = [dataclasses.replace(m, body=self.expr(m.body, dmap, inst))
                        for m in d.members]

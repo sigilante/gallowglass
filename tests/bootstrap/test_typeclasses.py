@@ -572,7 +572,11 @@ let test_diff  : Nat = same (Cons 1 Nil) (Cons 2 Nil)
 
 
 def test_constrained_instance_encoding():
-    """Constrained instance (Eq a => Eq List) compiles with extra dict arity."""
+    """Constrained instance (Eq a => Eq List) compiles with extra dict arity.
+
+    The tail comparison is not `eq t t2`: inside a constrained instance a
+    call of its own method at its own type is refused (#133); it used to
+    compile to the element's `eq` applied to lists."""
     src = '''\
 class Eq a {
   eq : a → a → Nat
@@ -597,7 +601,7 @@ instance Eq a => Eq List {
     | Nil → match ys { | Nil → 1 | _ → 0 }
     | Cons h t → match ys {
       | Nil → 0
-      | Cons h2 t2 → match (eq h h2) { | 0 → 0 | _ → eq t t2 }
+      | Cons h2 t2 → match (eq h h2) { | 0 → 0 | _ → 1 }
     }
   }
 }
@@ -729,9 +733,8 @@ def test_prelude_bool_eq_false_false():
 
 
 # ---------------------------------------------------------------------------
-# Type-inferred dict insertion: cases the surface heuristic alone cannot
-# resolve. The compiler now consults `expr_types` (populated by
-# typecheck_with_types) before falling back to the heuristic.
+# Type-inferred dict insertion: cases a surface heuristic could not
+# resolve.  Dictionaries come from the type checker's evidence (#133).
 # ---------------------------------------------------------------------------
 
 def _typed_pipeline(src: str, module: str = 'Test') -> dict:
@@ -767,13 +770,13 @@ instance Eq Pair {
 
 def test_inferred_key_through_let_binding():
     """A let-bound expression with no surface-syntax type clue flows into a
-    constrained call site. The heuristic returns None on `ExprVar` whose name
-    is a local without a tracked param type. Inference resolves it to `Pair`
-    so dict lookup picks `inst_Eq_Pair`."""
+    constrained call site.  The typechecker's evidence resolves it to
+    `Pair`, so the call takes `inst_Eq_Pair` (the surface heuristic this
+    replaced, #133, could not see it)."""
     src = _EQ_DECL + _PAIR_ENV + '''\
 let same : ∀ a. Eq a => a → a → Nat = λ x y → eq x y
 
--- p is a let-local — _infer_type_key has no surface evidence for its type.
+-- p is a let-local: nothing at the call site shows its type.
 let test_val : Nat
   = let p = MkPair 0 0 in
     let q = MkPair 0 0 in
@@ -784,9 +787,8 @@ let test_val : Nat
 
 
 def test_inferred_key_through_function_application():
-    """`identity (MkPair x y)` returns a `Pair` — but the heuristic only
-    inspects the head `ExprApp` chain for a constructor, and `identity`
-    isn't a constructor. Inference resolves the call's result type."""
+    """`identity (MkPair x y)` returns a `Pair`, though its head is not a
+    constructor.  The typechecker's evidence resolves the call's type."""
     src = _EQ_DECL + _PAIR_ENV + '''\
 let same : ∀ a. Eq a => a → a → Nat = λ x y → eq x y
 
@@ -798,10 +800,10 @@ let test_val : Nat = same (identity (MkPair 0 0)) (MkPair 0 0)
     assert evaluate(compiled['Test.test_val']) == 1
 
 
-def test_heuristic_fallback_when_no_expr_types():
-    """`compile_program` without `expr_types` still resolves shapes the
-    surface heuristic can see (literal Nat at the call site).  Guards
-    against regressions in callers that don't run typecheck."""
+def test_compile_program_typechecks_constrained_code_itself():
+    """`compile_program` handed constrained code without evidence runs the
+    typechecker on it as one module (#133: dictionaries are chosen by
+    type, never by a surface heuristic)."""
     src = _EQ_DECL + _NAT_EQ_IMPL + _EQ_NAT_INST + '''\
 let same : ∀ a. Eq a => a → a → Nat = λ x y → eq x y
 let test_val : Nat = same 3 3

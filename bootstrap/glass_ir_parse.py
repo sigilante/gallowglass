@@ -106,15 +106,18 @@ def parse_glass_ir(text: str, filename: str = '<glass-ir>',
 # ---------------------------------------------------------------------------
 #
 # Glass IR shows a constrained definition's dictionaries as named
-# parameters `(d : C τ)` and its uses of their methods as `d.m`.  The
-# bootstrap ABI passes one PLAN parameter per method of each constraint
-# after superclass expansion, bound by the method's FQ name.  Lowering
-# rewrites the explicit form into the constrained form codegen compiles:
+# parameters `(d : C τ)`, its uses of their methods as `d.m` and its
+# passing of them as `[d]`.  The bootstrap ABI passes one PLAN parameter
+# per method of each constraint after superclass expansion: a let binds
+# them per (class, type variable) as `C#v#m`, an instance binds its
+# context by the method's FQ name (codegen `_compile_constrained_let`,
+# `_compile_inst`).  Lowering rewrites the explicit form into the
+# constrained form codegen compiles:
 #
-#   let f : ∀ a. (d : C a) → τ = λ d x… → … d.m …
-#     ⇒ let f : ∀ a. C a => τ = λ x… → … C_module.m …
-#   instance (d : C a) => D T { m = … d.m … }
-#     ⇒ instance C a => D T { m = … C_module.m … }
+#   let f : ∀ a. (d : C a) → τ = λ d x… → … d.m … g [d] …
+#     ⇒ let f : ∀ a. C a => τ = λ x… → … C#a#m … g [C#a] …
+#   instance (d : C a) => D T { m = … d.m … g [d] … }
+#     ⇒ instance C a => D T { m = … C_module.m … g [C#] … }
 #
 # and, inside an instance of D at T, a reference to that instance's own
 # method global `X.inst_D_T_m` back to the class method `D_module.m`
@@ -127,18 +130,28 @@ from bootstrap import ast as _A
 
 
 def _lower_expr(e: Any, proj: dict, own: dict) -> Any:
-    """`proj`: dict name → (class FQ, its methods); `own`: instance global
-    → class method FQ."""
+    """`proj`: dict name → (class FQ, its methods, its type variable, or
+    None for an instance's context); `own`: instance global → class
+    method FQ."""
     if isinstance(e, _A.ExprDictProj):
         if e.dict_name not in proj:
             raise ParseError(f'Glass IR: {e.dict_name}.{e.method}: no dictionary '
                              f'parameter {e.dict_name!r}', e.loc)
-        cfq, methods = proj[e.dict_name]
+        cfq, methods, var = proj[e.dict_name]
         if e.method not in methods:
             raise ParseError(f'Glass IR: {e.dict_name}.{e.method}: {cfq} has no '
                              f'method {e.method!r}', e.loc)
-        fq = f'{cfq.rsplit(".", 1)[0]}.{e.method}'
+        if var is not None:
+            fq = f'{cfq}#{var}#{e.method}'
+        else:
+            fq = f'{cfq.rsplit(".", 1)[0]}.{e.method}'
         return _A.ExprVar(_A.QualName(fq.split('.'), e.loc), e.loc)
+    if (isinstance(e, _A.ExprDictArg) and isinstance(e.expr, _A.ExprVar)
+            and len(e.expr.name.parts) == 1 and e.expr.name.parts[0] in proj):
+        cfq, _methods, var = proj[e.expr.name.parts[0]]
+        marker = f'{cfq}#{var or ""}'
+        return _A.ExprDictArg(_A.ExprVar(_A.QualName(marker.split('.'), e.loc), e.loc),
+                              e.loc)
     if isinstance(e, _A.ExprPinRef):
         return _A.ExprVar(_A.QualName([f'pin#{e.pin}'], e.loc), e.loc)
     if isinstance(e, _A.ExprVar):
@@ -191,14 +204,20 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser,
             class_members[fq] = {m.name for m in d.members if hasattr(m, 'name')}
 
     def projections(dicts):
-        """dict name → (class FQ, its methods)."""
+        """dict name → (class FQ, its methods, type variable or None)."""
         out = {}
-        for name, cfq in dicts:
+        for name, cfq, var in dicts:
             if cfq not in class_members:
                 raise ParseError(f'Glass IR: dictionary {name!r} has class {cfq!r}, '
                                  f'which is not declared', doc.program.loc)
-            out[name] = (cfq, class_members[cfq])
+            out[name] = (cfq, class_members[cfq], var)
         return out
+
+    def dict_var(name, args):
+        if len(args) == 1 and isinstance(args[0], _A.TyVar):
+            return str(args[0].name)
+        raise ParseError(f'Glass IR: dictionary {name!r} must constrain one '
+                         f'type variable', doc.program.loc)
 
     decls = []
     for d in doc.program.decls:
@@ -213,12 +232,13 @@ def lower_dictionaries(doc: GlassIRDocument, parser: Parser,
                                      f'{names} first', d.loc)
                 params = body.params[len(ds):]
                 body = _A.ExprLam(params, body.body, body.loc) if params else body.body
-                proj = projections([(x.name, x.class_name) for x in ds])
+                proj = projections([(x.name, x.class_name, dict_var(x.name, x.args))
+                                    for x in ds])
                 d = _dc.replace(d, type_ann=_constrain(rest, ds),
                                 body=_lower_expr(body, proj, {}))
         elif isinstance(d, _A.DeclInst) and id(d) in parser.gir_inst_dicts:
             class_fq, dicts = parser.gir_inst_dicts[id(d)]
-            proj = projections([(name, cfq) for name, cfq, _args in dicts])
+            proj = projections([(name, cfq, None) for name, cfq, _args in dicts])
             cmod = class_fq.rsplit('.', 1)[0]
             type_key = _type_key(d.type_args[0]) if d.type_args else 'Unknown'
             bundle = f'{parser.decl_modules.get(id(d), doc.module)}.inst_{d.class_name}_{type_key}'

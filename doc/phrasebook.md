@@ -218,18 +218,21 @@ instance Eq a => Eq (List a) {
 }
 ```
 
-Constraint syntax: `Eq a =>`. The bootstrap supports single-class
-constraints; dual-class (`(Eq a, Show a) =>`) is forward work.
-
-Class-method dispatch only fires through a constrained `let`, not at
-bare call sites:
+Constraint syntax: `Eq a =>`, one per `=>` or grouped as
+`(Eq a, Show b) =>`; each names one type variable. The type checker
+chooses every dictionary, so a function may constrain several
+variables, even with one class (`Size a => Size b =>`), and a class
+method can be called directly at a known type:
 
 ```gallowglass
--- works:
 let display : ∀ a. Show a => a → Text = λ x → show x
 display 42
--- fails: bare `show 42` surfaces as `unbound variable 'Core.Text.show'`
+show 42
 ```
+
+An instance context constrains one variable (`Show a => Show Pair`);
+two-variable contexts (`(Show a, Show b) => Show (Pair a b)`) are not
+supported yet.
 
 ---
 

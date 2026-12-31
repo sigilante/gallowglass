@@ -273,6 +273,36 @@ class TypeChecker:
         # default — the recording adds overhead and is only useful for
         # tooling that wants type-at-position lookups.
         self.expr_types: dict[int, Any] | None = None
+        # Dictionary evidence for codegen (#133), recorded when this is a
+        # dict, per use (id of the ExprVar): ('call', {var: MonoType}), the
+        # instantiation of a constrained global's type variables, or
+        # ('method', (class fq, MonoType)), a class method used at a type.
+        # Zonk at query time.
+        self.obligations: dict[int, tuple] | None = None
+        # Constrained annotated let fq -> {type var: the meta its body was
+        # checked at}.  The metas stay distinct and unsolved
+        # (`_check_constrained_vars`), so codegen can map an obligation on
+        # one back to the let's dictionary parameter for that variable.
+        self.let_vars: dict[str, dict[str, Any]] = {}
+        # Class method fq -> (class fq, the class's type variable, the
+        # method's scheme).  The scheme is kept here as well as in type_env
+        # because a same-named top-level let shares the method's fq and
+        # overwrites its type_env entry (#128).
+        self.method_class: dict[str, tuple[str, str, Scheme]] = {}
+        # Class fq -> its superclasses' names (as written).
+        self.class_supers: dict[str, list[str]] = {}
+        # The classes whose methods a name means while checking the body
+        # of a constrained let: its constraints and their superclasses.
+        self._classes_in_scope: frozenset = frozenset()
+        # Class method fq -> the type error of its default body, for the
+        # defaults that do not check (`_check_class_defaults`).
+        self.default_errors: dict[str, str] = {}
+        # Instance 'M.inst_C_T' -> the fully qualified type of its head.
+        self.inst_heads: dict[str, str] = {}
+        # Modules this program `use`s, and short name -> the fq names a
+        # `use M { name }` brings in (to resolve instance heads).
+        self._used_modules: set[str] = set()
+        self._imported_names: dict[str, set[str]] = {}
         self._init_builtins()
 
     # ------------------------------------------------------------------ #
@@ -581,10 +611,63 @@ class TypeChecker:
 
     def _instantiate(self, scheme: Scheme) -> Any:
         """Replace bound vars with fresh metas."""
+        return self._instantiate_sub(scheme)[0]
+
+    def _instantiate_sub(self, scheme: Scheme) -> tuple[Any, dict[str, Any]]:
+        """`_instantiate`, also returning the substitution it used."""
         if not scheme.vars:
-            return scheme.body
+            return scheme.body, {}
         sub = {v: self.fresh() for v in scheme.vars}
-        return self._replace_bounds(scheme.body, sub)
+        return self._replace_bounds(scheme.body, sub), sub
+
+    def _global_scheme(self, name: str) -> tuple[Scheme, bool]:
+        """The scheme a use of global `name` has, and whether it is a class
+        method's.  A name that is both a class method and a top-level let
+        (#128) means the method inside the body of a let constrained by
+        its class, as codegen compiles it, and the let elsewhere."""
+        mc = self.method_class.get(name)
+        if mc is not None:
+            class_fq, _var, method_scheme = mc
+            if (class_fq in self._classes_in_scope
+                    or self.type_env.get(name) is method_scheme):
+                return method_scheme, True
+        return self.type_env[name], False
+
+    def _record_obligations(self, expr: Any, name: str, scheme: Scheme,
+                            sub: dict[str, Any], is_method: bool) -> None:
+        """Record what a use of global `name` needs from dictionaries."""
+        if self.obligations is None:
+            return
+        if is_method:
+            class_fq, var, _scheme = self.method_class[name]
+            if var in sub:
+                self.obligations[id(expr)] = ('method', (class_fq, sub[var]))
+        elif scheme.constraints:
+            self.obligations[id(expr)] = ('call', dict(sub))
+
+    def _class_fq(self, name: str) -> str | None:
+        """A class's fq from the name a constraint writes."""
+        classes = {c for c, _v, _s in self.method_class.values()}
+        classes |= set(self.class_supers)
+        if name in classes:
+            return name
+        local = f'{self.module}.{name}'
+        if local in classes:
+            return local
+        return next((c for c in sorted(classes)
+                     if c.rsplit('.', 1)[-1] == name), None)
+
+    def _constraint_classes(self, constraints: list) -> frozenset:
+        """The classes of `constraints` and all their superclasses."""
+        out: set[str] = set()
+        todo = [c for c, _args in constraints]
+        while todo:
+            fq = self._class_fq(todo.pop())
+            if fq is None or fq in out:
+                continue
+            out.add(fq)
+            todo.extend(self.class_supers.get(fq, []))
+        return frozenset(out)
 
     def _replace_bounds(self, ty: Any, sub: dict[str, Any]) -> Any:
         if isinstance(ty, TBound):
@@ -732,16 +815,17 @@ class TypeChecker:
         explicit_vars: list[str] = []
         ast_constraints: list[tuple[str, list]] = []
         inner_ty = ty
-        if isinstance(ty, TyForall):
-            explicit_vars = list(ty.vars)
-            inner_ty = ty.body
-        elif isinstance(ty, TyConstrained):
-            # Peel off constraint wrapper, preserving constraints
-            ast_constraints = list(ty.constraints)
-            inner_ty = ty.ty
+        # Peel every quantifier and constraint layer, in either order:
+        # `∀ a b. C a => D b => t` nests a TyConstrained per `=>` inside
+        # the TyForall, and each layer's constraints belong to the scheme.
+        while isinstance(inner_ty, (TyForall, TyConstrained)):
             if isinstance(inner_ty, TyForall):
-                explicit_vars = list(inner_ty.vars)
+                explicit_vars += [v for v in inner_ty.vars
+                                  if v not in explicit_vars]
                 inner_ty = inner_ty.body
+            else:
+                ast_constraints += list(inner_ty.constraints)
+                inner_ty = inner_ty.ty
 
         # Collect implicit free type variables
         implicit_vars = self._collect_free_tyvars(inner_ty)
@@ -883,7 +967,10 @@ class TypeChecker:
                 scheme = self.ast_to_scheme(member.ty)
                 self.type_env[fq_m] = scheme
                 methods[member.name] = scheme
+                if decl.params:
+                    self.method_class[fq_m] = (fq_cls, decl.params[0], scheme)
         self.class_methods[fq_cls] = methods
+        self.class_supers[fq_cls] = [c for c, _args in decl.constraints]
 
     def _register_decl_eff(self, fq_prefix: str, decl: DeclEff) -> None:
         """Register effect operations from a DeclEff.
@@ -1052,8 +1139,11 @@ class TypeChecker:
             name = str(expr.name)
             if name in lenv:
                 return self._instantiate(lenv[name])
-            if name in self.type_env:
-                return self._instantiate(self.type_env[name])
+            if name in self.type_env or name in self.method_class:
+                scheme, is_method = self._global_scheme(name)
+                ty, sub = self._instantiate_sub(scheme)
+                self._record_obligations(expr, name, scheme, sub, is_method)
+                return ty
             raise TypecheckError(f"unbound variable '{name}'", expr.loc)
 
         if isinstance(expr, ExprApp):
@@ -1415,11 +1505,56 @@ class TypeChecker:
         """Type-check a single DeclLet, then generalize if unannotated."""
         fq = f"{prefix}.{decl.name}" if prefix else decl.name
         expected = self.type_env.get(fq, Scheme([], self.fresh()))
-        expected_mono = self._instantiate(expected)
-        body_ty = self.infer({}, decl.body)
+        expected_mono = self._instantiate_let(fq, decl, expected)
+        body_ty = self._infer_let_body(decl, expected)
         self.unify(expected_mono, body_ty, decl.loc)
+        self._check_constrained_vars(fq, decl)
         if decl.type_ann is None:
             self.type_env[fq] = self._generalize({}, expected_mono)
+
+    def _infer_let_body(self, decl: Any, expected: Scheme) -> Any:
+        """Infer a let's body with its constraints' classes in scope."""
+        saved = self._classes_in_scope
+        if decl.type_ann is not None and expected.constraints:
+            self._classes_in_scope = self._constraint_classes(expected.constraints)
+        try:
+            return self.infer({}, decl.body)
+        finally:
+            self._classes_in_scope = saved
+
+    def _instantiate_let(self, fq: str, decl: Any, expected: Scheme) -> Any:
+        """Instantiate a let's own scheme for checking its body, keeping the
+        substitution of a constrained annotated let (`let_vars`)."""
+        mono, sub = self._instantiate_sub(expected)
+        if decl.type_ann is not None and expected.constraints:
+            self.let_vars[fq] = sub
+        return mono
+
+    def _check_constrained_vars(self, fq: str, decl: Any) -> None:
+        """A constrained let's type variables must stay polymorphic.
+
+        Its dictionaries are keyed by (class, variable), so a body that
+        fixes a variable to a type, or makes two of them equal, would make
+        that key meaningless.  The annotation is then more general than
+        the body: a type error.
+        """
+        sub = self.let_vars.get(fq)
+        if not sub:
+            return
+        seen: dict[int, str] = {}
+        for var, meta in sub.items():
+            ty = self._zonk(meta)
+            if not isinstance(ty, TMeta):
+                raise TypecheckError(
+                    f"type variable '{var}' of '{decl.name}' is not "
+                    f"polymorphic: the body needs it to be {_pp(ty, self)}",
+                    decl.loc)
+            if ty.id in seen:
+                raise TypecheckError(
+                    f"type variables '{seen[ty.id]}' and '{var}' of "
+                    f"'{decl.name}' are not independent: the body needs "
+                    f"them to be the same type", decl.loc)
+            seen[ty.id] = var
 
     def _check_mutual_scc(self, decls: list, prefix: str) -> None:
         """Type-check a mutually recursive SCC.
@@ -1432,12 +1567,16 @@ class TypeChecker:
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
             expected = self.type_env.get(fq, Scheme([], self.fresh()))
-            fq_to_mono[fq] = self._instantiate(expected)
+            fq_to_mono[fq] = self._instantiate_let(fq, decl, expected)
 
         for decl in decls:
             fq = f"{prefix}.{decl.name}" if prefix else decl.name
-            body_ty = self.infer({}, decl.body)
+            expected = self.type_env.get(fq, Scheme([], self.fresh()))
+            body_ty = self._infer_let_body(decl, expected)
             self.unify(fq_to_mono[fq], body_ty, decl.loc)
+        for decl in decls:
+            fq = f"{prefix}.{decl.name}" if prefix else decl.name
+            self._check_constrained_vars(fq, decl)
 
         # Phase 2: generalize unannotated members (all at once).
         for decl in decls:
@@ -1462,13 +1601,48 @@ class TypeChecker:
                 else:
                     self._check_mutual_scc(scc_lets, prefix)
 
-        # Handle instances and submodules in their original order.
+        # Handle instances, class defaults and submodules in their original order.
         for decl in decls:
-            if isinstance(decl, DeclInst):
+            if isinstance(decl, DeclClass):
+                self._check_class_defaults(decl, prefix)
+            elif isinstance(decl, DeclInst):
                 self._check_instance(decl, prefix)
             elif isinstance(decl, DeclMod):
                 sub_prefix = f"{prefix}.{'.'.join(decl.name)}" if prefix else '.'.join(decl.name)
                 self._check_decls(decl.body, sub_prefix)
+
+    def _check_class_defaults(self, decl: DeclClass, prefix: str) -> None:
+        """Check each default method body against its method's scheme,
+        with the class (and its superclasses) in scope, so the uses in it
+        carry dictionary evidence for codegen like any other body's.
+
+        Defaults were never type-checked before #133, and some do not
+        check (Core.Nat's match a Bool against `0`).  A default that fails
+        is not an error here: it records no evidence, and its type error
+        is kept (`default_errors`) for codegen to quote if the default
+        needs evidence (it calls a constrained function).  Its metas are
+        fresh, so a failed check leaves no trace on other declarations."""
+        fq_cls = f"{prefix}.{decl.name}" if prefix else decl.name
+        saved = self._classes_in_scope
+        self._classes_in_scope = self._constraint_classes([(fq_cls, [])])
+        try:
+            for member in decl.members:
+                body = getattr(member, 'default', None)
+                if body is None:
+                    continue
+                fq_m = f"{prefix}.{member.name}" if prefix else member.name
+                mc = self.method_class.get(fq_m)
+                before = set(self.obligations) if self.obligations is not None else None
+                try:
+                    expected = self._instantiate(mc[2]) if mc else self.fresh()
+                    self.unify(expected, self.infer({}, body), decl.loc)
+                except TypecheckError as e:
+                    self.default_errors[fq_m] = str(e)
+                    if before is not None:
+                        for k in set(self.obligations) - before:
+                            del self.obligations[k]
+        finally:
+            self._classes_in_scope = saved
 
     def _check_instance(self, decl: DeclInst, prefix: str) -> None:
         """Check that instance methods type-check against class method signatures."""
@@ -1484,19 +1658,95 @@ class TypeChecker:
                 self.ast_to_mono(first_arg, {}), self)
             self.instance_db.setdefault(class_fq, set()).add(con_name)
 
+        # The class may be imported; its methods' schemes are in
+        # method_class.  Each body is checked at the instance's type: the
+        # class variable is the head constructor applied to fresh types
+        # (`Eq List` checks `eq` at `List ?a → List ?a → Bool`), so the
+        # uses in it carry evidence at the right types (#133).
+        resolved_fq = self._class_fq(decl.class_name) or class_fq
+        class_mod = resolved_fq.rsplit('.', 1)[0]
+        head = self._instance_head_type(decl)
+        head_fq = self._instance_head_fq(decl)
+        if head_fq is not None:
+            short = head_fq.rsplit('.', 1)[-1]
+            self.inst_heads[f'{prefix}.inst_{decl.class_name}_{short}'] = head_fq
         for member in decl.members:
             if not isinstance(member, InstanceMember):
                 continue
-            # Check method body type-checks
-            method_scheme = methods.get(member.name)
+            mc = self.method_class.get(f'{class_mod}.{member.name}')
+            method_scheme = mc[2] if mc else methods.get(member.name)
             if method_scheme is not None:
-                expected_mono = self._instantiate(method_scheme)
+                if mc is not None and head is not None:
+                    sub = {v: self.fresh() for v in method_scheme.vars}
+                    sub[mc[1]] = head
+                    expected_mono = self._replace_bounds(method_scheme.body, sub)
+                else:
+                    expected_mono = self._instantiate(method_scheme)
                 body_ty = self.infer({}, member.body)
                 self.unify(expected_mono, body_ty, decl.loc)
             else:
                 # Method not in class — scope checker would have caught this;
                 # just infer the body to catch internal errors
                 self.infer({}, member.body)
+
+    def _instance_head_fq(self, decl: DeclInst) -> str | None:
+        """The fully qualified type an instance head names.  The resolver
+        keeps instance heads short (`List`), so resolve here: the module's
+        own type, a builtin, the one known type of that name, or the one
+        from a module this program uses.  None if it cannot be told."""
+        if not decl.type_args:
+            return None
+        t = decl.type_args[0]
+        while hasattr(t, 'fun'):          # an applied head: its constructor
+            t = t.fun
+        name = getattr(t, 'name', None)
+        if name is None:
+            return None
+        name = '.'.join(name.parts) if hasattr(name, 'parts') else str(name)
+        known_types = set(self.type_arity) | set(self.type_constructors)
+        if '.' in name:
+            return name if name in known_types else None
+        for cand in (f'{self.module}.{name}', name):
+            if cand in known_types:
+                return cand
+        imported = [k for k in self._imported_names.get(name, ())
+                    if k in known_types]
+        if len(imported) == 1:
+            return imported[0]
+        known = [k for k in known_types if k.rsplit('.', 1)[-1] == name]
+        if len(known) > 1:
+            known = [k for k in known if k.rsplit('.', 1)[0] in self._used_modules]
+        return known[0] if len(known) == 1 else None
+
+    def _instance_head_type(self, decl: DeclInst) -> Any:
+        """An instance's type: its head constructor applied to a fresh
+        type per parameter, or None if it cannot be read."""
+        fq = self._instance_head_fq(decl)
+        if fq is None:
+            return None
+        ty: Any = TCon(fq)
+        for _ in range(self._type_param_count(fq)):
+            ty = TApp(ty, self.fresh())
+        return ty
+
+    def _type_param_count(self, fq: str) -> int:
+        """How many parameters type `fq` takes: declared here, or read off
+        an imported type's constructor result (`Cons : … → List a`)."""
+        if fq in self.type_arity:
+            return self.type_arity[fq]
+        for con_fq, _arity in self.type_constructors.get(fq, []):
+            scheme = self.type_env.get(con_fq)
+            if scheme is None:
+                continue
+            ty = scheme.body
+            while isinstance(ty, TArr):
+                ty = ty.cod
+            n = 0
+            while isinstance(ty, TApp):
+                n += 1
+                ty = ty.fun
+            return n
+        return 0
 
     # ------------------------------------------------------------------ #
     # Public API                                                           #
@@ -1505,6 +1755,16 @@ class TypeChecker:
     def check(self, program: Program, scope_env: Env) -> None:
         """Run the full type-checking pipeline on a resolved program."""
         prefix = self.module
+        self._used_modules = {'.'.join(d.module_path) for d in program.decls
+                              if isinstance(d, DeclUse)}
+        for d in program.decls:
+            if isinstance(d, DeclUse) and d.spec is not None:
+                mod = '.'.join(d.module_path)
+                for item in d.spec.names:
+                    # ('type', name), ('name', name), or a bare name
+                    name = item[1] if isinstance(item, tuple) and len(item) == 2 else item
+                    if isinstance(name, str):
+                        self._imported_names.setdefault(name, set()).add(f'{mod}.{name}')
 
         # Phase 1: register all type declarations and external mods
         self._register_types_in_decls(program.decls, prefix)
@@ -1568,12 +1828,96 @@ def typecheck_with_types(
 
     Raises TypecheckError on the first type error.
     """
+    type_env, expr_types, _ = typecheck_with_evidence(
+        program, scope_env, module, filename,
+        prior_type_env=prior_type_env,
+        prior_type_constructors=prior_type_constructors)
+    return type_env, expr_types
+
+
+@dataclass
+class Evidence:
+    """What codegen needs to choose dictionaries by type (#133).
+
+    obligations: id(ExprVar) -> ('call', {var: MonoType}) for a use of a
+        constrained global, the types its variables are instantiated at,
+        or ('method', (class fq, MonoType)) for a use of a class method,
+        the type it is used at.  Zonked.
+    let_vars: constrained annotated let fq -> {type var: TMeta}, the
+        unsolved meta each of its variables was checked at.
+    method_class: class method fq -> (class fq, class type variable, the
+        method's scheme), for the classes this module declares.
+    class_supers: class fq -> its superclasses' names, likewise.
+    default_errors: class method fq -> the type error of its default
+        body, for defaults that do not check (they record no evidence).
+    inst_heads: instance 'M.inst_C_T' -> the fully qualified type its
+        head names (instance names carry only the short name).
+    """
+    obligations: dict[int, tuple]
+    let_vars: dict[str, dict[str, Any]]
+    method_class: dict[str, tuple]
+    class_supers: dict[str, list[str]] = field(default_factory=dict)
+    default_errors: dict[str, str] = field(default_factory=dict)
+    inst_heads: dict[str, str] = field(default_factory=dict)
+
+
+def typecheck_with_evidence(
+    program: Program,
+    scope_env: Env,
+    module: str,
+    filename: str = '<stdin>',
+    prior_type_env: TypeEnv | None = None,
+    prior_type_constructors: dict[str, list[tuple[str, int]]] | None = None,
+    prior_method_class: dict[str, tuple] | None = None,
+    prior_class_supers: dict[str, list[str]] | None = None,
+    type_constructors_out: dict | None = None,
+) -> tuple[TypeEnv, dict[int, Any], Evidence]:
+    """`typecheck_with_types`, also returning the dictionary `Evidence`.
+
+    prior_method_class, prior_class_supers: upstream modules'
+    `Evidence.method_class` and `Evidence.class_supers`, so imported
+    classes' methods are recognised too.
+    type_constructors_out: if given, updated with the type constructor
+    registry after checking, for the next module's prior_type_constructors.
+
+    Raises TypecheckError on the first type error.
+    """
     tc = TypeChecker(module, filename)
     if prior_type_env:
         tc.type_env.update(prior_type_env)
     if prior_type_constructors:
         tc.type_constructors.update(prior_type_constructors)
+    if prior_method_class:
+        tc.method_class.update(prior_method_class)
+    if prior_class_supers:
+        tc.class_supers.update(prior_class_supers)
     tc.expr_types = {}
+    tc.obligations = {}
     tc.check(program, scope_env)
+    if type_constructors_out is not None:
+        type_constructors_out.update(tc.type_constructors)
     zonked = {k: tc._zonk(v) for k, v in tc.expr_types.items()}
-    return tc.type_env, zonked
+    return tc.type_env, zonked, collect_evidence(
+        tc, prior_method_class, prior_class_supers)
+
+
+def collect_evidence(tc: TypeChecker,
+                     prior_method_class: dict | None = None,
+                     prior_class_supers: dict | None = None) -> Evidence:
+    """The zonked `Evidence` of a checker that ran with `obligations` on.
+    `method_class` and `class_supers` hold only the classes this run
+    declared."""
+    obligations = {}
+    for k, (kind, ob) in (tc.obligations or {}).items():
+        if kind == 'call':
+            obligations[k] = (kind, {v: tc._zonk(t) for v, t in ob.items()})
+        else:
+            obligations[k] = (kind, (ob[0], tc._zonk(ob[1])))
+    let_vars = {fq: {v: tc._zonk(m) for v, m in sub.items()}
+                for fq, sub in tc.let_vars.items()}
+    own_methods = {k: v for k, v in tc.method_class.items()
+                   if not prior_method_class or k not in prior_method_class}
+    own_supers = {k: v for k, v in tc.class_supers.items()
+                  if not prior_class_supers or k not in prior_class_supers}
+    return Evidence(obligations, let_vars, own_methods, own_supers,
+                    dict(tc.default_errors), dict(tc.inst_heads))

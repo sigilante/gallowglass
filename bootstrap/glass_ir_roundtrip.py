@@ -26,7 +26,7 @@ from bootstrap import ast as A
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import resolve
-from bootstrap.typecheck import typecheck_with_types, TypecheckError
+from bootstrap.typecheck import typecheck_with_evidence, TypecheckError
 from bootstrap.codegen import Compiler
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +59,8 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
     compilers: dict = {}
     type_env_acc: dict = {}
     type_cons_acc: dict = {}
+    method_class_acc: dict = {}
+    class_supers_acc: dict = {}
     out: list[ModuleBuild] = []
     for module, text in sources:
         filename = f'<{module}>'
@@ -71,24 +73,39 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
         pre_class_defaults: dict = {}
         pre_class_constraints: dict = {}
         pre_con_info: dict = {}
+        pre_constrained: dict = {}
+        pre_inst_contexts: dict = {}
         for c in compilers.values():
             pre_class_defaults.update(c._class_defaults)
             pre_class_constraints.update(c._class_constraints)
             pre_con_info.update(c.con_info)
+            pre_constrained.update(c._constrained_vars)
+            pre_inst_contexts.update(c._inst_contexts)
+        evidence, no_evidence_reason = None, ''
         try:
-            new_env, expr_types = typecheck_with_types(
+            new_env, expr_types, evidence = typecheck_with_evidence(
                 resolved, env, module, filename,
                 prior_type_env=type_env_acc,
-                prior_type_constructors=type_cons_acc)
+                prior_type_constructors=type_cons_acc,
+                prior_method_class=method_class_acc,
+                prior_class_supers=class_supers_acc,
+                type_constructors_out=type_cons_acc)
             type_env_acc = new_env
             type_env = new_env
-        except TypecheckError:
+            method_class_acc.update(evidence.method_class)
+            class_supers_acc.update(evidence.class_supers)
+        except TypecheckError as e:
             expr_types, type_env = None, None
+            no_evidence_reason = str(e)
         context = dict(pre_compiled=dict(all_compiled),
                        pre_class_methods=pre_class_methods,
                        pre_class_defaults=pre_class_defaults,
                        pre_class_constraints=pre_class_constraints,
-                       pre_con_info=pre_con_info)
+                       pre_con_info=pre_con_info,
+                       evidence=evidence,
+                       pre_constrained=pre_constrained,
+                       pre_inst_contexts=pre_inst_contexts,
+                       no_evidence_reason=no_evidence_reason)
         compiler = Compiler(module=module, expr_types=expr_types,
                             record_elaboration=True, **context)
         compiled = compiler.compile(resolved)
@@ -238,11 +255,15 @@ def roundtrip_module(mb: ModuleBuild,
         return out
 
     diff = first_difference(norm(mb.resolved), norm(doc.program))
-    slots = (first_difference(forgotten_slots(mb.resolved), forgotten_slots(doc.program),
-                              'slots')
+    expand = mb.compiler._expand_superclass_constraints
+    slots = (first_difference(forgotten_slots(mb.resolved, expand),
+                              forgotten_slots(doc.program, expand), 'slots')
              or misqualified(doc.written_names, mb))
     try:
-        compiler = Compiler(module=mb.module, explicit_dicts=True, **mb.context)
+        # The parsed text shows every dictionary; the build's evidence is
+        # about the source AST's nodes, not these.
+        context = dict(mb.context, evidence=None, no_evidence_reason='')
+        compiler = Compiler(module=mb.module, explicit_dicts=True, **context)
         new = compiler.compile(doc.program)
     except Exception as e:
         return RoundTrip(mb.module, text, diff, [],
@@ -252,12 +273,17 @@ def roundtrip_module(mb: ModuleBuild,
     return RoundTrip(mb.module, text, diff, bad, None, slots)
 
 
-def forgotten_slots(prog) -> list:
+def forgotten_slots(prog, expand=None) -> list:
     """What PLAN does not record, per declaration: contract kinds and
     predicates; type, effect, external
     and class declarations whole; instance heads.  Elaboration rewrites
     only expressions in bodies, so these must come back from the text
-    exactly as the resolver produced them."""
+    exactly as the resolver produced them.
+
+    `expand` (the compiler's superclass expansion) normalises an instance
+    context: Glass IR names a dictionary for each superclass too
+    (`(eq_a : Eq a), (ord_a : Ord a) =>` for `Ord a =>`), which reads back
+    as the expanded context, the same instance."""
     out = []
     for d in prog.decls:
         if isinstance(d, A.DeclLet):
@@ -268,8 +294,9 @@ def forgotten_slots(prog) -> list:
         elif isinstance(d, (A.DeclType, A.DeclEff, A.DeclClass, A.DeclExt)):
             out.append(strip_locs(d))
         elif isinstance(d, A.DeclInst):
+            cs = expand(d.constraints) if expand is not None else d.constraints
             out.append(('instance', d.class_name, strip_locs(d.type_args),
-                        strip_locs(d.constraints)))
+                        strip_locs(cs)))
     return out
 
 

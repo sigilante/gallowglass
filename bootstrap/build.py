@@ -35,7 +35,7 @@ from bootstrap.codegen import compile_program
 from bootstrap.lexer import lex
 from bootstrap.parser import parse
 from bootstrap.scope import Env, resolve
-from bootstrap.typecheck import TypecheckError, typecheck_with_types
+from bootstrap.typecheck import TypecheckError, typecheck_with_evidence
 from dev.harness.plan import P
 
 
@@ -177,6 +177,8 @@ def build_modules(
     # after that module compiles.
     accumulated_type_env: dict = {}
     accumulated_type_constructors: dict = {}
+    accumulated_method_class: dict = {}
+    accumulated_class_supers: dict = {}
 
     for module_name in order:
         prog = parsed[module_name]
@@ -196,25 +198,38 @@ def build_modules(
         pre_class_defaults: dict = {}
         pre_class_constraints: dict = {}
         pre_con_info: dict = {}
+        pre_constrained: dict = {}
+        pre_inst_contexts: dict = {}
         for prev_compiler in module_compilers.values():
             pre_class_defaults.update(prev_compiler._class_defaults)
+            pre_constrained.update(prev_compiler._constrained_vars)
+            pre_inst_contexts.update(prev_compiler._inst_contexts)
             pre_class_constraints.update(prev_compiler._class_constraints)
             pre_con_info.update(prev_compiler.con_info)
 
-        # Run typecheck to obtain per-subexpression types for advanced dict
-        # insertion. Failures are non-fatal: the bootstrap historically permits
-        # codegen on programs the type checker rejects, so we fall back to the
-        # surface-syntax heuristic in that case.
+        # Run typecheck to obtain per-subexpression types and the
+        # dictionary evidence.  A type error is not fatal (#127): the
+        # bootstrap historically permits codegen on programs the type
+        # checker rejects.  Constrained code needs the evidence, though, so
+        # in such a module it is a codegen error that quotes the type error.
         expr_types: dict | None = None
+        evidence = None
+        no_evidence_reason = ''
         try:
-            new_type_env, expr_types = typecheck_with_types(
+            new_type_env, expr_types, evidence = typecheck_with_evidence(
                 resolved, env, module_name, filename,
                 prior_type_env=accumulated_type_env,
                 prior_type_constructors=accumulated_type_constructors,
+                prior_method_class=accumulated_method_class,
+                prior_class_supers=accumulated_class_supers,
+                type_constructors_out=accumulated_type_constructors,
             )
             accumulated_type_env = new_type_env
-        except TypecheckError:
+            accumulated_method_class.update(evidence.method_class)
+            accumulated_class_supers.update(evidence.class_supers)
+        except TypecheckError as e:
             expr_types = None
+            no_evidence_reason = str(e)
 
         # Compile — cross-module globals from all_compiled; class metadata from
         # pre_class_methods enables cross-module instance and constraint resolution;
@@ -226,7 +241,11 @@ def build_modules(
                             pre_class_defaults=pre_class_defaults,
                             pre_class_constraints=pre_class_constraints,
                             pre_con_info=pre_con_info,
-                            expr_types=expr_types)
+                            expr_types=expr_types,
+                            evidence=evidence,
+                            pre_constrained=pre_constrained,
+                            pre_inst_contexts=pre_inst_contexts,
+                            no_evidence_reason=no_evidence_reason)
         compiled = compiler.compile(resolved)
         module_compilers[module_name] = compiler
 
