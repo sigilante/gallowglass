@@ -1033,6 +1033,39 @@ seed bytes depend on Python object sharing (AUDIT.md D16).  A non-default method
 method at its own type in a constrained instance is still refused
 (AUDIT.md D14e).
 
+### A class default's class variable is the instance's type
+
+The rule above, applied to every dictionary a default needs and not only
+its own class's methods: where a default's evidence puts a use at the
+class variable, that is the instance's own type.  The type checker
+records each default's class-variable meta (`Evidence.default_vars`,
+carried to other modules in `_default_obligations`) and each instance
+head's arity (`Evidence.inst_arity`).  Codegen builds the instance's
+type from its head, with the head's own variables (an applied head) or
+fresh ones (a bare head), and substitutes it for the class variable when
+it resolves a dictionary (`_at_instance_type`).  It does not use the
+type checker's head monotype, whose metas the instance's own bodies can
+solve.  Before, a superclass method there (`one x` in a default of
+`class Tw a => Up a`, compiled for `instance Tw a => Up (Box a)`) took
+the context's `Tw a`, the element's method, and `show x` in a default
+at `Option` gave the element's `show`; in an unconstrained instance it
+was refused.  Also:
+
+- a class-method use in a default that has no evidence is refused in
+  every instance, not only constrained ones: by name it is the
+  instance's own method, which is right only at the class variable;
+- calls of constrained functions in a default, and uses of them as
+  values, read the evidence carried from the class's module, also when
+  explicit Glass IR is recompiled;
+- a default must be as general as its method's type: one that fixes or
+  equates the method's type variables is a type error;
+- a dictionary in a default at a type variable other than the class
+  variable is refused: the method's type does not constrain it, so no
+  dictionary for it exists (it took the context's).
+
+No PLAN of the prelude or the G3 fixtures changes (no PinId changes); the
+programs that changed compiled to a wrong value or were refused.
+
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 
 A law refers to itself as `N(0)`. Until v1.0.1 the bootstrap resolved that
