@@ -1022,9 +1022,11 @@ recompiled, where the module round trip's PLAN comparison checks the
 choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
 and so never type-checked; they now match `False`, which compiles to the
 same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
-three more prelude values change PinId on both dialects:
-`Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`,
-`Core.Result.inst_Eq_Result_neq`.  A non-default method calling its own
+three prelude values change PinId on both dialects:
+`Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`, and
+`Core.Result.inst_Eq_Result_neq` (again; it is one of the ten above), so
+12 prelude values in all differ from v1.0.1, measured by a hash of each
+compiled value on both dialects.  A non-default method calling its own
 method at its own type in a constrained instance is still refused
 (AUDIT.md D14e).
 
