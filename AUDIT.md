@@ -601,7 +601,10 @@ so future sessions can pick up where the current one stopped.)
       `test_constrained_instance_refused` in
       `tests/compiler/test_selfhost_tree.py`). Still miscompiled: a
       one-variable constraint whose variable is not the first argument's
-      type (`Size a => Nat → a → Nat`). (b) An instance context over
+      type (`Size a => Nat → a → Nat`), and constrained mutual recursion,
+      which the self-host compiles with no dictionary parameters (the
+      bootstrap refuses it, c). An instance at an applied concrete head
+      (`instance MyEq (Box Nat)`) emits no binding. (b) An instance context over
       several type variables needs an applied head (`Eq a, Eq b => Eq
       (Result a b)`); with a bare head (`Eq Result`) it is refused, and a
       bare-headed instance at a multi-argument type is used only where
@@ -610,7 +613,10 @@ so future sessions can pick up where the current one stopped.)
       (d) Constrained code in a module with any type error is a codegen
       error (it was compiled by guess before); the error quotes the type
       error. (e) Inside a constrained instance, a call of its own method
-      at its own type is refused (it compiled to the element's method).
+      at its own type is refused (it compiled to the element's method);
+      a class default's call of its own class's method is now compiled as
+      the instance's method applied to its context, which fixed `neq` on
+      the prelude's `Option`, `List` and `Result`.
       (f) An instance outside its type's module whose own module did not
       type-check has no known head type and is not taken, even when it is
       for the right type. (g) A fully qualified instance head

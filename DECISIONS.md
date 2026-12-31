@@ -934,7 +934,13 @@ for two things) stays open.
   head (`Eq Result`) cannot say which argument a variable is, so a
   several-variable context there is refused, and a bare-headed instance
   at a multi-argument type is used only where the arguments the program
-  fixes are one type.
+  fixes are one type.  Two checks are new for every applied head, with or
+  without a context: it must give its type as many parameters as the
+  type declares, and the body must keep them polymorphic and apart
+  (`instance Size (Box a)` whose body needs `a` to be `Nat` is a type
+  error).  Inside an instance with an applied head, a method use at a
+  variable its context does not constrain is an error, not the by-name
+  binding of another variable's dictionary.
 - Class defaults were never type-checked.  They are now, so their calls
   carry evidence, but a default that does not check (Core.Nat's match a
   `Bool` against `0`) is tolerated and records none.
@@ -982,11 +988,28 @@ both dialects: `inst_Eq_Result_eq`, `inst_Eq_Result_neq`,
 `inst_Show_Pair{,_show}`, `inst_Debug_Pair{,_debug}`.  No other prelude
 value refers to them, and the G3 fixtures and the Glass IR review module
 are unchanged.  Source that uses these instances changes too, in two
-ways: a use passes two dictionaries, and a use whose second type argument
-the program never fixes (`eq (Ok 1) (Ok 1)`, where the `Err` type is
-open) is now an error asking for an annotation; it used to borrow the
-first argument's dictionary.  Like v1.0.1's, the change is a release
+ways: a use passes two dictionaries, and a use where the program never
+fixes one of the type arguments (`eq (Ok 1) (Ok 1)`, where the `Err` type
+is open) is now an error asking for an annotation; it used to borrow the
+other argument's dictionary.  Like v1.0.1's, the change is a release
 note rather than a silent one.
+
+### Class defaults inside constrained instances (PinId change)
+
+A class default is written at the class variable (`neq = λ a b → match
+(eq a b) …`), so its `eq` means the instance's own `eq` at the instance's
+type.  Inside a constrained instance it compiled to the context's method
+by name: `neq` on `Option` and `List` applied the element's `eq` to the
+whole values, and on the upgraded `Result` (no by-name binding) it
+returned an unapplied law.  Codegen now compiles a default's own-class
+method, where its type is the class variable, as the instance's method
+global applied to the instance's context dictionaries
+(`_default_self_ref`).  `neq` gives the right answer on all three, and
+three more prelude values change PinId on both dialects:
+`Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`,
+`Core.Result.inst_Eq_Result_neq`.  A non-default method calling its own
+method at its own type in a constrained instance is still refused
+(AUDIT.md D14e).
 
 ## Self-reference as an ordinary local (v1.0.1, PR #112)
 

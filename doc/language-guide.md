@@ -274,8 +274,8 @@ constrained functions cannot be mutually recursive yet (AUDIT.md D14).
 | `Eq a`    | `eq`, `neq`          | Nat, Bool, Text, Option, List, Result  |
 | `Ord a`   | `lt`, `lte`, `gt`, `gte`, `min`, `max` | Nat, Bool     |
 | `Add a`   | `add`                | Nat, Text                              |
-| `Show a`  | `show`               | Nat, Bool, Option, List                |
-| `Debug a` | `debug`              | Nat, Bool, Option, List                |
+| `Show a`  | `show`               | Nat, Bool, Text, Option, List, Pair, Result |
+| `Debug a` | `debug`              | Nat, Bool, Option, List, Pair, Result  |
 
 `Show` is for users; `Debug` is for developers. They are distinct classes
 and must never be conflated.
@@ -430,6 +430,7 @@ Instance: `Eq Bool`, `Ord Bool`.
 `Show Nat`, `Show Bool`, `Debug Nat`, `Debug Bool`, `Eq Text`, `Add Text`.
 
 **Core.Pair** (5 definitions): `fst`, `snd`, `map_fst`, `map_snd`, `swap`.
+Instances: `Show (Pair a b)`, `Debug (Pair a b)`.
 
 **Core.Option** (5 definitions): `is_none`, `is_some`, `with_default`,
 `map_option`, `bind_option`. Instances: `Eq Option`, `Show Option`, `Debug Option`.

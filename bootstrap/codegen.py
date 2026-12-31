@@ -293,6 +293,10 @@ class Compiler:
         # the names its parameters are bound to).
         self._dict_frame: tuple | None = None
         self._compiling_default: str | None = None
+        # While a class default compiles inside a constrained instance:
+        # ({class method fq: the instance's method global}, the instance's
+        # dictionary parameter names), for `_default_self_ref`.
+        self._default_self: tuple | None = None
         # Glass IR (bootstrap/glass_ir_elab.py): when record_elaboration is
         # set, the compiler records the choices it makes that the source does
         # not show (dictionary parameters and arguments, which global a name
@@ -977,6 +981,11 @@ class Compiler:
                     for cfq, fvar, _methods, names in frame[2]:
                         if cfq == class_fq and fvar == var:
                             return ('param', class_fq, fvar, names)
+                    if var is not None:
+                        raise CodegenError(
+                            f'codegen: this use needs {class_short} {var}, '
+                            f'which the instance context does not give: add '
+                            f'{class_short} {var} to it', loc)
                 else:
                     for cfq, fvar, _methods, names in frame[2]:
                         if cfq == class_fq:
@@ -1030,9 +1039,9 @@ class Compiler:
                 raise CodegenError(
                     f'codegen: instance {class_short} {type_key} takes a '
                     f'context but {_mono_str(ty)} has no type argument', loc)
-            # `instance Eq a => Eq Result` (prelude/src/Core/Result.gls)
-            # gives every field the one dictionary of its context, so the
-            # type arguments must be one type.  An argument the program
+            # A bare head (`instance Eq a => Eq Two`) gives every field the
+            # one dictionary of its context, so the type arguments must be
+            # one type.  An argument the program
             # leaves unsolved can be that type; the first solved one
             # chooses the dictionary.
             solved = [a for a in args if not isinstance(a, TMeta)]
@@ -1189,9 +1198,18 @@ class Compiler:
             from bootstrap.typecheck import TMeta
             open_type = isinstance(ty, TMeta) and ty.ref is None
             own_key = frame[1].rsplit('_', 1)[-1]
+            # An applied head (`Eq (Result a b)`) says which of its
+            # variables an open type is, so a use at one takes evidence, and
+            # one at a variable the context does not constrain is an error.
             # A context over several variables binds no dictionary by
-            # method name (`_compile_inst`): every use takes evidence.
-            by_name = len({e[1] for e in frame[2]}) <= 1
+            # method name at all (`_compile_inst`).  Otherwise (a bare head,
+            # or an open type that is no head variable: a class default's
+            # class variable) the by-name binding stands.
+            head_metas = self.evidence.inst_vars.get(frame[1]) or {}
+            at_head_var = open_type and any(
+                isinstance(m, TMeta) and m.id == ty.id for m in head_metas.values())
+            by_name = (len({e[1] for e in frame[2]}) <= 1
+                       and not at_head_var)
             if class_fq == frame[3] and not open_type and \
                     self._type_to_instance_key(ty) == own_key and frame[2]:
                 # The instance's own method at its own type, inside a
@@ -1250,6 +1268,8 @@ class Compiler:
 
     def _evidence_locals(self, expr: Any) -> list:
         """Dictionary parameters a use reads through its evidence."""
+        if self._default_self_ref(expr) is not None:
+            return list(self._default_self[1])
         if self.evidence is None or not isinstance(expr, ExprVar):
             return []
         try:
@@ -1305,6 +1325,12 @@ class Compiler:
             # bound per (class, variable) and every use in the body takes
             # its dictionary from the evidence.
             multi = len(ctx_vars) > 1
+            if head_vars is not None and not ctx_vars <= set(head_vars):
+                missing = sorted(ctx_vars - set(head_vars))[0]
+                raise CodegenError(
+                    f'codegen: instance {decl.class_name} {type_key}: the '
+                    f'context constrains {missing!r}, which its head does not '
+                    f'name', getattr(decl, 'loc', None))
             if multi and head_vars is None:
                 raise CodegenError(
                     f'codegen: instance {decl.class_name} {type_key}: a context '
@@ -1390,6 +1416,11 @@ class Compiler:
             # its names compile to is not a property of the AST: not recorded.
             saved_elab, self.elab = self.elab, None
             self._compiling_default = method_class_fq
+            if dict_param_fqs:
+                self._default_self = (
+                    {f'{class_module}.{m}':
+                     f'{self.module}.inst_{decl.class_name}_{type_key}_{m}'
+                     for m in compiled_methods}, list(dict_param_fqs))
             try:
                 val = self._compile_inst_method_body(
                     defaults[method_name], method_name, dict_param_fqs,
@@ -1397,6 +1428,7 @@ class Compiler:
             finally:
                 self.elab = saved_elab
                 self._compiling_default = None
+                self._default_self = None
             method_fq = f'{self.module}.inst_{decl.class_name}_{type_key}_{method_name}'
             self.compiled[method_fq] = val
             self.env.globals[method_fq] = val
@@ -1784,8 +1816,38 @@ class Compiler:
         else:
             return bapp(bl_val, cn_val)
 
+    def _default_self_ref(self, expr: Any) -> str | None:
+        """The instance method a class default's use of its own class's
+        method means, or None.  A default is written at the class variable
+        (`neq = λ a b → … eq a b …`), so inside a constrained instance its
+        own-class method is this instance's method at this instance's type:
+        the instance's method global applied to its context dictionaries.
+        By name it would be the context's method, the element's `eq`."""
+        ds = self._default_self
+        if ds is None or not isinstance(expr, ExprVar):
+            return None
+        fq = str(expr.name)
+        if fq not in ds[0]:
+            return None
+        ob = self.evidence.obligations.get(id(expr)) if self.evidence else None
+        if ob is not None and ob[0] == 'method':
+            from bootstrap.typecheck import TMeta
+            ty = ob[1][1]
+            while isinstance(ty, TMeta) and ty.ref is not None:
+                ty = ty.ref
+            if not isinstance(ty, TMeta):
+                return None     # at a fixed type: an ordinary choice
+        return ds[0][fq]
+
     def _compile_var(self, expr: ExprVar, env: Env) -> Any:
         """Compile a variable reference."""
+        own = self._default_self_ref(expr)
+        if own is not None:
+            val = self._compile_global_ref(own, env, getattr(expr, 'loc', None))
+            for name in self._default_self[1]:
+                dv = N(env.locals[name])
+                val = A(val, dv) if env.arity == 0 else bapp(val, dv)
+            return val
         md = self._method_dict(expr)
         if md is not None:
             # A class method: its dictionary's method, chosen by type.
