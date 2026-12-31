@@ -591,32 +591,40 @@ so future sessions can pick up where the current one stopped.)
       evidence (DECISIONS.md §"Dictionaries chosen by type"). Still open:
       (a) the self-hosting compiler (`cg_compile_constrained_app`,
       `Compiler.gls`) has no type checker and chooses every constraint's
-      instance from the call's first argument. It now refuses what that
-      rule cannot compile, a let constraining a second type variable or
-      written in any form but `C v =>` (grouped, multi-argument), and
-      every constrained instance (it binds no context and used to read
-      the context as the head, `inst_Eq_a`): the binding is a `PReject`,
-      printed as `!`, so Reaver refuses the output (tests:
-      `test_multi_variable_constraint_refused`,
-      `test_constrained_instance_refused` in
-      `tests/compiler/test_selfhost_tree.py`). Still miscompiled: a
-      one-variable constraint whose variable is not the first argument's
-      type (`Size a => Nat → a → Nat`), and constrained mutual recursion,
-      which the self-host compiles with no dictionary parameters (the
-      bootstrap refuses it, c). An instance at an applied concrete head
-      (`instance MyEq (Box Nat)`) emits no binding. (b) An instance context over
+      instance from the call's first argument. It now refuses, as a
+      `PReject` binding or argument printed as `!` (so Reaver refuses
+      the output): a let constraining a second type variable or written
+      in any form but `C v =>` (grouped, multi-argument, `C T v`); every
+      constrained instance (it binds no context and used to read the
+      context as the head, `inst_Eq_a`) and every instance at an applied
+      head (`Eq (Box a)`, which it used to drop); and a call whose first
+      argument's type it cannot read, a global or a parameter (it passed
+      dictionary 0). Tests: `tests/compiler/test_selfhost_tree.py`,
+      `*_refused`. Still miscompiled, silently: a one-variable constraint
+      whose variable is not the first argument's type, when that
+      argument is a literal or constructor of another type (`sz2 0 On`
+      for `Size a => Nat → a → Nat` takes `Size Nat`), and constrained
+      mutual recursion, compiled with no dictionary parameters (the
+      bootstrap refuses it, c). (b) An instance context over
       several type variables needs an applied head (`Eq a, Eq b => Eq
       (Result a b)`); with a bare head (`Eq Result`) it is refused, and a
       bare-headed instance at a multi-argument type is used only where
-      the type arguments it fixes are one type. (c) Constrained mutual recursion
+      the type arguments it fixes are one type. An applied head must name
+      distinct type variables; `Size (Two Nat Flag)` and `Size (Two a a)`
+      are refused (they were keyed by `Two` alone and taken at every
+      `Two`). (c) Constrained mutual recursion
       is refused (`_compile_mutual_scc` never passed dictionaries).
       (d) Constrained code in a module with any type error is a codegen
       error (it was compiled by guess before); the error quotes the type
       error. (e) Inside a constrained instance, a call of its own method
       at its own type is refused (it compiled to the element's method);
-      a class default's call of its own class's method is now compiled as
-      the instance's method applied to its context, which fixed `neq` on
-      the prelude's `Option`, `List` and `Result`.
+      a class default's call of its own class's method at the class
+      variable is now compiled as the instance's method applied to its
+      context, decided from the default's evidence (carried to other
+      modules' instances as `_default_obligations`); a default with no
+      evidence (it does not type-check) in a constrained instance is a
+      codegen error. This fixed `neq` on the prelude's `Option`, `List`
+      and `Result`.
       (f) An instance outside its type's module whose own module did not
       type-check has no known head type and is not taken, even when it is
       for the right type. (g) A fully qualified instance head

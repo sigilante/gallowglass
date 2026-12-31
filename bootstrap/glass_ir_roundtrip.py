@@ -75,7 +75,9 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
         pre_con_info: dict = {}
         pre_constrained: dict = {}
         pre_inst_contexts: dict = {}
+        pre_default_obligations: dict = {}
         for c in compilers.values():
+            pre_default_obligations.update(c._default_obligations)
             pre_class_defaults.update(c._class_defaults)
             pre_class_constraints.update(c._class_constraints)
             pre_con_info.update(c.con_info)
@@ -105,7 +107,8 @@ def build_corpus(sources: list[tuple[str, str]]) -> list[ModuleBuild]:
                        evidence=evidence,
                        pre_constrained=pre_constrained,
                        pre_inst_contexts=pre_inst_contexts,
-                       no_evidence_reason=no_evidence_reason)
+                       no_evidence_reason=no_evidence_reason,
+                       pre_default_obligations=pre_default_obligations)
         compiler = Compiler(module=module, expr_types=expr_types,
                             record_elaboration=True, **context)
         compiled = compiler.compile(resolved)

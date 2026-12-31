@@ -925,3 +925,55 @@ let n6 : Bool = neq r1 r1
 '''
     got = [value(src, f'n{i}', prelude=True) for i in range(1, 7)]
     assert got == [1, 0, 1, 0, 1, 0]
+
+
+TW = '''\
+class Tw a {
+  one : a → Nat
+  again : a → Nat = λ x → one 0
+}
+instance Tw Nat {
+  one = λ n → 3
+}
+type Box a = | MkBox a
+instance Tw a => Tw Box {
+  one = λ b → 7
+}
+let bb : Box Nat = MkBox 0
+let rb : Nat = again bb
+'''
+
+
+def test_default_using_its_own_method_at_a_fixed_type():
+    # `one 0` in the default is Tw Nat, not the instance's own method.
+    assert value(TW, 'rb') == 3
+
+
+def test_default_using_its_own_method_at_a_fixed_type_across_modules():
+    cls, rest = TW.split('type Box a', 1)
+    user = 'use Cc unqualified { Tw, one, again }\ntype Box a' + rest
+    corpus = build_corpus([('Cc', cls), ('Test', user)])
+    assert all(mb.type_env is not None for mb in corpus)
+    assert evaluate(corpus[-1].compiled['Test.rb']) == 3
+
+
+def test_default_without_evidence_in_a_constrained_instance_is_refused():
+    from bootstrap.codegen import CodegenError
+    bad = TW.replace('again : a → Nat = λ x → one 0',
+                     'again : a → Nat = λ x → match True { | 0 → one x | _ → one x }')
+    with pytest.raises(CodegenError, match="class default 'Test.again' calls "
+                       "'Test.one', which needs dictionary evidence.*default of "
+                       "Test.again"):
+        build(bad)
+
+
+@pytest.mark.parametrize('head', ['Two Nat Flag', 'Two a a', 'Two a Nat'])
+def test_applied_head_at_particular_arguments_is_refused(head):
+    from bootstrap.codegen import CodegenError
+    src = TWO + f'''\
+instance Size ({head}) {{
+  size = λ t → 9
+}}
+'''
+    with pytest.raises(CodegenError, match='an applied head must name distinct type variables'):
+        build(src)

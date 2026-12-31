@@ -24,7 +24,7 @@ from bootstrap.ast import (
     ExprPin, ExprOp, ExprUnary, ExprAnn, ExprFix,
     ExprHandle, ExprDo, HandlerReturn, HandlerOp, ExprDictArg,
     PatVar, PatWild, PatCon, PatNat, PatTuple,
-    TyConstrained, TyVar,
+    TyConstrained, TyVar, TyApp,
 )
 from dev.harness.plan import P, L, A, N, is_nat, is_pin, is_law, is_app
 from bootstrap import target as _target
@@ -278,7 +278,8 @@ class Compiler:
                  evidence: Any = None,
                  pre_constrained: dict | None = None,
                  pre_inst_contexts: dict | None = None,
-                 no_evidence_reason: str = ''):
+                 no_evidence_reason: str = '',
+                 pre_default_obligations: dict | None = None):
         self.module = module
         # Dictionary evidence from the typechecker
         # (`bootstrap.typecheck.Evidence`, #133): which dictionary each use
@@ -297,6 +298,10 @@ class Compiler:
         # ({class method fq: the instance's method global}, the instance's
         # dictionary parameter names), for `_default_self_ref`.
         self._default_self: tuple | None = None
+        # The evidence of class default bodies (id(ExprVar) -> obligation),
+        # from the module that declares the class: an instance in another
+        # module compiles the default but has no evidence for it.
+        self._default_obligations: dict = dict(pre_default_obligations or {})
         # Glass IR (bootstrap/glass_ir_elab.py): when record_elaboration is
         # set, the compiler records the choices it makes that the source does
         # not show (dictionary parameters and arguments, which global a name
@@ -841,6 +846,12 @@ class Compiler:
                 defaults[m.name] = m.default
         if defaults:
             self._class_defaults[fq_cls] = defaults
+            if self.evidence is not None:
+                for body in defaults.values():
+                    for e in _expr_vars(body):
+                        ob = self.evidence.obligations.get(id(e))
+                        if ob is not None:
+                            self._default_obligations[id(e)] = ob
 
     def _expand_superclass_constraints(self, constraints: list) -> list:
         """Expand constraints to include superclass methods (flat expansion).
@@ -1315,6 +1326,15 @@ class Compiler:
         frame = []
         from bootstrap.typecheck import instance_head_vars
         head_vars = instance_head_vars(decl)
+        if (head_vars is None and decl.type_args
+                and isinstance(decl.type_args[0], TyApp)):
+            # `Size (Two Nat Flag)`, `Size (Two a a)`: the instance would be
+            # keyed by `Two` alone and taken at every `Two`, so refuse it.
+            raise CodegenError(
+                f'codegen: instance {decl.class_name} {type_key}: an applied '
+                f'head must name distinct type variables (`{type_key} a b`); '
+                f'instances at particular type arguments are not supported',
+                getattr(decl, 'loc', None))
         if decl.constraints:
             expanded = self._expand_superclass_constraints(decl.constraints)
             ctx_vars = {self._constraint_var(c, a, decl) for c, a in expanded}
@@ -1830,7 +1850,21 @@ class Compiler:
         if fq not in ds[0]:
             return None
         ob = self.evidence.obligations.get(id(expr)) if self.evidence else None
-        if ob is not None and ob[0] == 'method':
+        if ob is None:
+            ob = self._default_obligations.get(id(expr))
+        if ob is None:
+            if self.explicit_dicts:
+                # Explicit Glass IR is recompiled without evidence: take
+                # the choice the evidence gives a default written at its
+                # class variable; if the original compile chose otherwise
+                # the round trip's PLAN comparison reports it.
+                return ds[0][fq]
+            raise CodegenError(
+                f'codegen: class default {self._compiling_default!r} calls '
+                f'{fq!r}, which needs dictionary evidence from the '
+                f'typechecker' + self._no_evidence_suffix(),
+                getattr(expr, 'loc', None))
+        if ob[0] == 'method':
             from bootstrap.typecheck import TMeta
             ty = ob[1][1]
             while isinstance(ty, TMeta) and ty.ref is not None:
@@ -4680,6 +4714,22 @@ class ElabLog:
     vars: dict = field(default_factory=dict)
 
 
+def _expr_vars(node: Any):
+    """Every ExprVar in an expression tree."""
+    import dataclasses
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, ExprVar):
+            yield n
+        if isinstance(n, (list, tuple)):
+            stack.extend(n)
+        elif dataclasses.is_dataclass(n) and not isinstance(n, type):
+            for f in dataclasses.fields(n):
+                if f.name != 'loc':
+                    stack.append(getattr(n, f.name))
+
+
 def compile_program(
     program: Program,
     module: str = 'Main',
@@ -4688,6 +4738,7 @@ def compile_program(
     pre_class_defaults: dict | None = None,
     pre_class_constraints: dict | None = None,
     expr_types: dict | None = None,
+    pre_default_obligations: dict | None = None,
 ) -> dict[str, Any]:
     """
     Compile a resolved, type-checked program.
@@ -4716,5 +4767,6 @@ def compile_program(
                         pre_class_methods=pre_class_methods,
                         pre_class_defaults=pre_class_defaults,
                         pre_class_constraints=pre_class_constraints,
-                        expr_types=expr_types)
+                        expr_types=expr_types,
+                        pre_default_obligations=pre_default_obligations)
     return compiler.compile(program)

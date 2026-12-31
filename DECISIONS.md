@@ -942,8 +942,10 @@ for two things) stays open.
   variable its context does not constrain is an error, not the by-name
   binding of another variable's dictionary.
 - Class defaults were never type-checked.  They are now, so their calls
-  carry evidence, but a default that does not check (Core.Nat's match a
-  `Bool` against `0`) is tolerated and records none.
+  carry evidence; a default that does not check is tolerated and records
+  none, which is a codegen error where an instance needs that evidence.
+  The prelude's defaults all check (Core.Nat's matched a `Bool` against
+  `0`; they now match `False`).
 - Constrained mutual recursion is refused: the shared-row encoding
   (`_compile_mutual_scc`) never passed dictionaries.
 - Inside a constrained instance, a call of its own method at its own type
@@ -961,14 +963,19 @@ for two things) stays open.
   `use … { T }` imports, the one known type of that name) and records
   each instance's head type (`Evidence.inst_heads`); an orphan instance
   for another module's same-named type is not taken.
+- An instance head applied to particular types (`Size (Two Nat Flag)`,
+  `Size (Two a a)`) is refused: it was keyed by `Two` alone and taken at
+  every `Two`.
 - The self-host compiler (`Compiler.gls`, `cg_compile_constrained_app`)
-  has no type checker and keeps the first-argument rule.  It refuses what
-  the rule cannot compile rather than guess: a let constraining a second
-  type variable, a constraint form other than `C v =>`, and any
-  constrained instance.  A refused binding is a `PReject`, which both
+  has no type checker and keeps the first-argument rule.  It refuses
+  much of what the rule cannot compile rather than guess: a let
+  constraining a second type variable, a constraint form other than
+  `C v =>`, any constrained instance or instance at an applied head, and
+  a call whose first argument's type it cannot read.  A refused binding is a `PReject`, which both
   emitters print as `!`, the self-host's way of failing loud without an
   error channel.  A one-variable constraint whose variable is not the
-  first argument's type is still compiled by the rule (AUDIT.md D14a).
+  first argument's type is still compiled by the rule when the first
+  argument is a literal or constructor (AUDIT.md D14a).
   No self-host fixture uses any of these; the bootstrap is the
   reference.
 
@@ -1004,7 +1011,17 @@ whole values, and on the upgraded `Result` (no by-name binding) it
 returned an unapplied law.  Codegen now compiles a default's own-class
 method, where its type is the class variable, as the instance's method
 global applied to the instance's context dictionaries
-(`_default_self_ref`).  `neq` gives the right answer on all three, and
+(`_default_self_ref`), and only where the default's evidence says the
+use is at the class variable: a use at a fixed type (`one 0`) is an
+ordinary instance choice.  The evidence of a default body is recorded by
+the module that declares the class and passed to downstream compilers
+with the class defaults (`_default_obligations`); a default that records
+none (it does not type-check) is a codegen error inside a constrained
+instance rather than a guess, except when explicit Glass IR is
+recompiled, where the module round trip's PLAN comparison checks the
+choice.  Core.Nat's `Eq` and `Ord` defaults matched a `Bool` against `0`
+and so never type-checked; they now match `False`, which compiles to the
+same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
 three more prelude values change PinId on both dialects:
 `Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`,
 `Core.Result.inst_Eq_Result_neq`.  A non-default method calling its own

@@ -122,6 +122,7 @@ class PreludeSnapshot:
     class_supers: dict = field(default_factory=dict)
     constrained: dict = field(default_factory=dict)
     inst_contexts: dict = field(default_factory=dict)
+    default_obligations: dict = field(default_factory=dict)
 
 
 #: One lazily-built prelude per codegen target name.
@@ -187,6 +188,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
     class_supers: dict = {}
     constrained: dict = {}
     inst_contexts: dict = {}
+    default_obligations: dict = {}
 
     for mod_name, src_text in sources:
         filename = f'<{mod_name}>'
@@ -223,6 +225,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
             evidence=evidence,
             pre_constrained=constrained,
             pre_inst_contexts=inst_contexts,
+            pre_default_obligations=default_obligations,
         )
         compiled = compiler.compile(resolved)
         # Pin every value but a bare nat: a nullary constructor is a nat,
@@ -235,6 +238,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         con_info.update(compiler.con_info)
         constrained.update(compiler._constrained_vars)
         inst_contexts.update(compiler._inst_contexts)
+        default_obligations.update(compiler._default_obligations)
 
     pin_ids = _pin_ids(all_compiled)
     manifest = {'module': 'Core', 'pins': pin_ids}
@@ -254,6 +258,7 @@ def load_prelude(prelude_dir: str = PRELUDE_DIR) -> PreludeSnapshot:
         class_supers=class_supers,
         constrained=constrained,
         inst_contexts=inst_contexts,
+        default_obligations=default_obligations,
     )
 
 
@@ -317,6 +322,7 @@ def _compile_snippet(
         evidence=evidence,
         pre_constrained=prelude.constrained,
         pre_inst_contexts=prelude.inst_contexts,
+        pre_default_obligations=prelude.default_obligations,
     )
     snippet_compiled_raw = compiler.compile(resolved)
     snippet_compiled = {k: P(v) for k, v in snippet_compiled_raw.items()}
