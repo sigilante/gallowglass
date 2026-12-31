@@ -647,7 +647,10 @@ so future sessions can pick up where the current one stopped.)
       other than the class variable is refused (it took the context's),
       and so is a constraint in a class method's own type (`ox : ∀ b. Tw
       b => a → b → Nat`): no call passed its dictionary, and an instance
-      body's `one y` took the instance's own method (7 for 3).
+      body's `one y` took the instance's own method (7 for 3). That
+      refusal is for the whole class, so it also rejects classes that
+      compiled correctly before (the constraint unused, or the class
+      never instanced; test: `test_unused_method_level_constraint_is_refused`).
       Recompiling explicit Glass IR still compiles a default's own-class
       method use with no evidence by name; the round trip's PLAN
       comparison checks it. Still open: a default calling a constrained

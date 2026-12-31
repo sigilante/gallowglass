@@ -1400,3 +1400,17 @@ let res : Nat = ox A 0
 """
     with pytest.raises(CodegenError, match="constraint in a method's own type is not supported"):
         build(src)
+
+
+def test_unused_method_level_constraint_is_refused():
+    # Compiled correctly before (nothing uses ox); refused now with the
+    # class, as the docs say.
+    from bootstrap.codegen import CodegenError
+    src = """class Tw a {
+  one : a → Nat
+  ox : ∀ b. Tw b => a → b → Nat
+}
+let res : Nat = 1
+"""
+    with pytest.raises(CodegenError, match="constraint in a method's own type is not supported"):
+        build(src)
