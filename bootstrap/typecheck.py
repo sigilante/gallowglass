@@ -298,9 +298,9 @@ class TypeChecker:
         # defaults that do not check (`_check_class_defaults`).
         self.default_errors: dict[str, str] = {}
         # class method fq -> the meta its default's class variable is
-        # checked at; instance with a head -> the head's monotype.
+        # checked at; instance -> how many parameters its head type takes.
         self.default_vars: dict[str, Any] = {}
-        self.inst_types: dict[str, Any] = {}
+        self.inst_arity: dict[str, int] = {}
         # Instance 'M.inst_C_T' -> the fully qualified type of its head.
         self.inst_heads: dict[str, str] = {}
         # Instance 'M.inst_C_T' with an applied head (`Eq (Result a b)`)
@@ -1641,6 +1641,7 @@ class TypeChecker:
                 mc = self.method_class.get(fq_m)
                 before = set(self.obligations) if self.obligations is not None else None
                 try:
+                    sub = {}
                     if mc:
                         expected, sub = self._instantiate_sub(mc[2])
                         if mc[1] in sub:
@@ -1648,6 +1649,19 @@ class TypeChecker:
                     else:
                         expected = self.fresh()
                     self.unify(expected, self.infer({}, body), decl.loc)
+                    # A default serves every instance, so it must be as
+                    # general as its method's type: no type variable fixed,
+                    # none equated with another.
+                    seen = set()
+                    for v, m in sub.items():
+                        z = self._zonk(m)
+                        if not isinstance(z, TMeta) or z.id in seen:
+                            raise TypecheckError(
+                                f"the default of {member.name} is less "
+                                f"general than its type: it fixes or "
+                                f"equates type variable '{v}'", member.loc
+                                if getattr(member, 'loc', None) else decl.loc)
+                        seen.add(z.id)
                 except TypecheckError as e:
                     self.default_errors[fq_m] = str(e)
                     if before is not None:
@@ -1707,8 +1721,8 @@ class TypeChecker:
             for v in head_vars:
                 head = TApp(head, metas[v])
             self.inst_vars[base] = metas
-        if base is not None and head is not None:
-            self.inst_types[base] = head
+        if base is not None and head_fq is not None:
+            self.inst_arity[base] = self._type_param_count(head_fq)
         for member in decl.members:
             if not isinstance(member, InstanceMember):
                 continue
@@ -1933,7 +1947,8 @@ class Evidence:
         {head type variable: the unsolved meta its body was checked at}.
     default_vars: class method fq -> the unsolved meta its default's class
         variable was checked at (a use there is at the instance's type).
-    inst_types: instance 'M.inst_C_T' -> the monotype its head denotes.
+    inst_arity: instance 'M.inst_C_T' -> how many parameters its head
+        type takes.
     """
     obligations: dict[int, tuple]
     let_vars: dict[str, dict[str, Any]]
@@ -1943,7 +1958,7 @@ class Evidence:
     inst_heads: dict[str, str] = field(default_factory=dict)
     inst_vars: dict[str, dict[str, Any]] = field(default_factory=dict)
     default_vars: dict[str, Any] = field(default_factory=dict)
-    inst_types: dict[str, Any] = field(default_factory=dict)
+    inst_arity: dict[str, int] = field(default_factory=dict)
 
 
 def typecheck_with_evidence(
@@ -2010,4 +2025,4 @@ def collect_evidence(tc: TypeChecker,
                      for b, sub in tc.inst_vars.items()},
                     {k: tc._zonk(m) for k, m in tc.default_vars.items()
                      if k not in tc.default_errors},
-                    {b: tc._zonk(t) for b, t in tc.inst_types.items()})
+                    dict(tc.inst_arity))

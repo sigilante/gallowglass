@@ -302,6 +302,11 @@ class Compiler:
         # from the module that declares the class: an instance in another
         # module compiles the default but has no evidence for it.
         self._default_obligations: dict = dict(pre_default_obligations or {})
+        # Applied-head instance -> {head variable: meta} made by codegen
+        # when there is no evidence (`_head_metas`); ids below zero, apart
+        # from the type checker's.
+        self._own_head_metas: dict = {}
+        self._fresh_meta_id = 0
         # Glass IR (bootstrap/glass_ir_elab.py): when record_elaboration is
         # set, the compiler records the choices it makes that the source does
         # not show (dictionary parameters and arguments, which global a name
@@ -949,6 +954,11 @@ class Compiler:
                 and default in self.evidence.default_errors):
             return (f', which it could not give for the default of {default}: '
                     f'{self.evidence.default_errors[default]}')
+        if default and default.rsplit('.', 1)[0] != self.module:
+            mod = default.rsplit('.', 1)[0]
+            return (f', which the compile of {mod} did not pass on: '
+                    f'{mod} did not type-check, or was compiled without '
+                    f'its evidence')
         if self.no_evidence_reason:
             return f', which it could not give: {self.no_evidence_reason}'
         return (': compile through bootstrap.build, or pass '
@@ -977,6 +987,8 @@ class Compiler:
         class_short = class_fq.split('.')[-1]
         while isinstance(ty, TMeta) and ty.ref is not None:
             ty = ty.ref
+        if isinstance(ty, TMeta) and ty.id >= 0:
+            self._refuse_free_default_var(class_fq, ty, loc)
         ty = self._at_instance_type(ty, loc)
         if isinstance(ty, TMeta):
             frame = self._dict_frame
@@ -988,8 +1000,9 @@ class Compiler:
                     if cfq == class_fq and fvar == var:
                         return ('param', class_fq, fvar, names)
             elif frame is not None and frame[0] == 'inst':
-                own = self.evidence.inst_vars.get(frame[1]) \
-                    if self.evidence else None
+                own = (self.evidence.inst_vars.get(frame[1])
+                       if self.evidence else None) \
+                    or self._own_head_metas.get(frame[1])
                 if own:
                     # An applied head: the meta is one of its variables.
                     var = next((v for v, m in own.items()
@@ -1231,6 +1244,9 @@ class Compiler:
             # type: a use there of another class's method (a superclass's,
             # say) takes that class's instance at this type, not the
             # context's dictionary for the element type.
+            if open_type and self._compiling_default:
+                self._refuse_free_default_var(class_fq, ty,
+                                              getattr(expr, 'loc', None))
             if (open_type and class_fq != frame[3]
                     and self._default_class_var(ty)):
                 methods = self._class_methods.get(class_fq, [])
@@ -1294,7 +1310,7 @@ class Compiler:
         """A class-method use compiled through evidence does not read the
         local its name is bound to (inside an instance, the context
         dictionary), so capture analysis must not count that name."""
-        if self.evidence is None:
+        if not self._has_evidence():
             return False
         try:
             return self._method_dict(expr) is not None
@@ -1305,7 +1321,7 @@ class Compiler:
         """Dictionary parameters a use reads through its evidence."""
         if self._default_self_ref(expr) is not None:
             return list(self._default_self[1])
-        if self.evidence is None or not isinstance(expr, ExprVar):
+        if not self._has_evidence() or not isinstance(expr, ExprVar):
             return []
         try:
             fq = str(expr.name)
@@ -1872,19 +1888,78 @@ class Compiler:
         cv = self._default_obligations.get(('classvar', self._compiling_default))
         return isinstance(cv, TMeta) and cv.id == ty.id
 
+    def _refuse_free_default_var(self, class_fq: str, ty: Any, loc) -> None:
+        """In a class default, a dictionary at a type variable other than
+        the class variable: the method's type does not constrain it, so no
+        dictionary for it exists (by name it took the context's)."""
+        from bootstrap.typecheck import TMeta
+        frame = self._dict_frame
+        if (not self._compiling_default or frame is None
+                or frame[0] != 'inst' or not isinstance(ty, TMeta)
+                or self._default_class_var(ty)):
+            return
+        if ('classvar', self._compiling_default) not in self._default_obligations:
+            return
+        heads = (self.evidence.inst_vars.get(frame[1])
+                 if self.evidence is not None else None) or {}
+        if any(isinstance(m, TMeta) and m.id == ty.id for m in heads.values()):
+            return
+        raise CodegenError(
+            f'codegen: class default {self._compiling_default!r} needs '
+            f'{class_fq.split(".")[-1]} at a type variable its type does '
+            f'not constrain', loc)
+
+    def _has_evidence(self) -> bool:
+        """Whether uses compiled now take dictionaries from evidence: the
+        module's own, or, in a class default, the evidence carried with
+        the class (`_default_obligations`)."""
+        return self.evidence is not None or bool(self._compiling_default)
+
     def _at_instance_type(self, ty: Any, loc) -> Any:
-        """A class default's class variable, read as the instance's type."""
+        """A class default's class variable, read as the instance's type:
+        its head constructor applied to a variable per parameter.  For an
+        applied head the variables are its own (`_resolve_dict` maps them
+        to the context's dictionaries); for a bare head they are fresh, and
+        the context's one dictionary per class serves them.  Fresh, not the
+        type checker's: the instance's bodies may have solved those."""
+        from bootstrap.typecheck import TMeta, TCon, TApp
         if not self._default_class_var(ty):
             return ty
-        frame = self._dict_frame
-        inst_ty = (self.evidence.inst_types.get(frame[1])
-                   if self.evidence is not None else None)
-        if inst_ty is None:
-            raise CodegenError(
-                f'codegen: class default {self._compiling_default!r} needs '
-                f'the type of instance {frame[1]!r} from the typechecker'
-                + self._no_evidence_suffix(), loc)
-        return inst_ty
+        base = self._dict_frame[1]
+        info = self._inst_contexts.get(base)
+        head_fq = (info[2] if info and info[2]
+                   else base.rsplit('_', 1)[-1])
+        head_vars = info[3] if info and len(info) > 3 else None
+        out: Any = TCon(head_fq)
+        if head_vars:
+            metas = self._head_metas(base, head_vars)
+            for v in head_vars:
+                out = TApp(out, metas[v])
+            return out
+        n = (self.evidence.inst_arity.get(base)
+             if self.evidence is not None else None)
+        if n is None:
+            n = 1 if info and info[1] else 0
+        for _ in range(n):
+            self._fresh_meta_id -= 1
+            out = TApp(out, TMeta(self._fresh_meta_id))
+        return out
+
+    def _head_metas(self, base: str, head_vars: list) -> dict:
+        """An applied-head instance's {head variable: meta}: the type
+        checker's, or, without evidence, metas of codegen's own."""
+        from bootstrap.typecheck import TMeta
+        own = (self.evidence.inst_vars.get(base)
+               if self.evidence is not None else None)
+        if own:
+            return own
+        if base not in self._own_head_metas:
+            metas = {}
+            for v in head_vars:
+                self._fresh_meta_id -= 1
+                metas[v] = TMeta(self._fresh_meta_id)
+            self._own_head_metas[base] = metas
+        return self._own_head_metas[base]
 
     def _refuse_default_guess(self, expr: Any) -> None:
         """A class method used in a class default that has no evidence for
@@ -1940,6 +2015,8 @@ class Compiler:
                 ty = ty.ref
             if not isinstance(ty, TMeta):
                 return None     # at a fixed type: an ordinary choice
+            self._refuse_free_default_var(ob[1][0], ty,
+                                          getattr(expr, 'loc', None))
         return ds[0][fq]
 
     def _compile_var(self, expr: ExprVar, env: Env) -> Any:
@@ -1960,7 +2037,7 @@ class Compiler:
             return self._dict_values(ev, env, only=idx,
                                      loc=getattr(expr, 'loc', None))[0]
         fq = str(expr.name)
-        if (self.evidence is not None and fq in self._constrained_vars
+        if (self._has_evidence() and fq in self._constrained_vars
                 and fq != env.self_ref_name):
             # A constrained global not in call position: apply it to its
             # dictionaries here, as `_compile_constrained_app` does.
@@ -2089,7 +2166,11 @@ class Compiler:
                 if isinstance(node.arg, ExprDictArg):
                     return self._compile_explicit_dict_app(expr, env)
                 node = node.fun
-        elif isinstance(root, ExprVar):
+        if ((not self.explicit_dicts or self._compiling_default)
+                and isinstance(root, ExprVar)):
+            # A class default is compiled from source even when explicit
+            # Glass IR is recompiled, so its calls take their dictionaries
+            # from the evidence carried with the class.
             root_fq = str(root.name)
             if root_fq in self._constrained_vars:
                 return self._compile_constrained_app(expr, env, name_hint)
