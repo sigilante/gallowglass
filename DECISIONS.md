@@ -1025,8 +1025,11 @@ same PLAN (no PinId changes).  `neq` gives the right answer on all three, and
 three prelude values change PinId on both dialects:
 `Core.Option.inst_Eq_Option_neq`, `Core.List.inst_Eq_List_neq`, and
 `Core.Result.inst_Eq_Result_neq` (again; it is one of the ten above), so
-12 prelude values in all differ from v1.0.1, measured by a hash of each
-compiled value on both dialects.  A non-default method calling its own
+12 prelude values in all differ from master e385421, measured by a hash
+of each compiled value's structure on both dialects.  The PinIds the MCP
+server publishes for the prelude move for 13: those 12 and
+`Core.Text.show_nat_rev`, whose compiled value is unchanged but whose
+seed bytes depend on Python object sharing (AUDIT.md D16).  A non-default method calling its own
 method at its own type in a constrained instance is still refused
 (AUDIT.md D14e).
 

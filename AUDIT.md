@@ -644,6 +644,19 @@ so future sessions can pick up where the current one stopped.)
       `build_modules(pin_wrap=True)` (`bootstrap/build_prelude.py`), whose
       pinned outputs other tests pin.
 
+- [ ] **D16. PinIds depend on Python object sharing.** Seed
+      serialization (`dev/harness/seed.py::_intern`) merges repeated
+      non-nat nodes by `id()`, so a value's seed bytes, and its PinId,
+      depend on which Python objects it shares, not only on its
+      structure. Two values with equal `repr` can get different PinIds
+      (review probe: `Core.Text.show_nat_rev` compiled gives
+      `6776c042dd6d…`, a rebuilt unshared copy `921a4f4f15f4…`, on master
+      and on the #133 follow-up branch). Visible effect: between master
+      e385421 and the #133 follow-up, the MCP server's prelude manifest
+      moves `Core.Text.show_nat_rev`, whose compiled value is unchanged.
+      This breaks the invariant that a PinId is a function of the value.
+      Not investigated further; the fix is to intern by structure.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,
