@@ -74,7 +74,7 @@ __all__ = [
 # Converter
 # ---------------------------------------------------------------------------
 
-def convert(val: Any, _cache: dict[int, _MVal] | None = None) -> _MVal:
+def convert(val: Any, _cache: dict | None = None) -> _MVal:
     """Convert a legacy gallowglass Val into a Marduk ``Val``.
 
     Idempotent: passing in a Marduk ``Val`` returns it unchanged.
@@ -112,7 +112,7 @@ def convert(val: Any, _cache: dict[int, _MVal] | None = None) -> _MVal:
         out = _MLaw(
             convert(val.name, _cache),
             _MNat(val.arity),
-            convert(val.body, _cache),
+            _convert_body(val.body, _cache),
         )
     elif is_app(val):
         # Use ``.head``/``.tail`` accessors which the alias work on
@@ -128,6 +128,66 @@ def convert(val: Any, _cache: dict[int, _MVal] | None = None) -> _MVal:
             f"convert: unknown legacy value type {type(val).__name__}: {val!r}"
         )
     _cache[id(val)] = out
+    return out
+
+
+def _is_nat0(v: Any, k: int) -> bool:
+    return is_nat(v) and v == k
+
+
+def _convert_body(body: Any, _cache: dict) -> _MVal:
+    """Convert a law body, quoting its raw application constants.
+
+    Reaver's body rules (``Plan.hs`` ``judge``/``kal``): ``(1 v k)`` at
+    the top is a let, a natural ``b <= n`` a variable, ``(0 f x)`` a call,
+    ``(0 x)`` a quote, and anything else a constant.  The default codegen
+    target places a global's value in a body raw (``ReaverTarget.const``),
+    so a constant can be an unevaluated application, such as a constructor
+    call ``(MkSFP Pos 707)``.
+
+    Reaver never changes a body.  Marduk's ``R`` returns such a constant
+    as the body's own node, and ``E`` then updates that node in place to
+    its value, ``(0 0 707)`` here, which every later call of the law reads
+    as a call.  A program whose constant is forced in one law and read in
+    another then computes the wrong value (Lesson 06, cell 96).  Quoting
+    the constant, ``(0 x)``, means the same under Reaver's rules and keeps
+    the body's reading fixed whatever happens to ``x``."""
+    key = ('body', id(body))
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    if is_app(body) and is_app(body.fun) and _is_nat0(body.fun.fun, 1):
+        # (1 v k): a let, only at the top of the body (and of k).
+        out = _MApp(_MApp(_MNat(1), _convert_body_expr(body.fun.arg, _cache)),
+                    _convert_body(body.arg, _cache))
+    else:
+        out = _convert_body_expr(body, _cache)
+    _cache[key] = out
+    return out
+
+
+def _convert_body_expr(expr: Any, _cache: dict) -> _MVal:
+    """A body expression (``kal``): calls are walked, quotes and non-App
+    constants converted as they are, and App constants quoted."""
+    if not is_app(expr):
+        return convert(expr, _cache)
+    # Body readings are cached apart from data conversions (their own key):
+    # the same node converts differently as a body expression and as data.
+    key = ('expr', id(expr))
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    if is_app(expr.fun) and _is_nat0(expr.fun.fun, 0):
+        # (0 f x): a call.
+        out = _MApp(_MApp(_MNat(0), _convert_body_expr(expr.fun.arg, _cache)),
+                    _convert_body_expr(expr.arg, _cache))
+    elif _is_nat0(expr.fun, 0):
+        # (0 x): already a quote.
+        out = convert(expr, _cache)
+    else:
+        # Any other application is a constant: quote it.
+        out = _MApp(_MNat(0), convert(expr, _cache))
+    _cache[key] = out
     return out
 
 

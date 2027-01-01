@@ -692,6 +692,28 @@ so future sessions can pick up where the current one stopped.)
       This breaks the invariant that a PinId is a function of the value.
       Not investigated further; the fix is to intern by structure.
 
+- [x] **D17. The Python evaluators changed law bodies' raw constants.**
+      The default codegen target places a global's value in a law body
+      raw (`ReaverTarget.const`); `Plan.hs` reads any body node that is
+      not a natural, call or quote as a constant and never changes a
+      body. A constructor constant is an unevaluated application there
+      (`MkSFP Pos 707`), and its value, `(0 0 707)`, has the shape of a
+      call. Marduk's `R` returned the body's own node and `E` updated it
+      in place, so once one law forced the constant every other law
+      holding it read a call: Lesson 06 cell 96 gave `H|0⟩ x=+0.000`
+      (for `+0.998`) and recorded it, and a `Pos` constant became a
+      self-call that never ends. The PLAN was right and Reaver was right.
+      Fix: `dev/harness/marduk.py::_convert_body` quotes a body's
+      application constants, `(0 x)`, which means the same under
+      Reaver's rules (test: `tests/bootstrap/test_body_constants.py`;
+      Lesson 06 regenerated). Side effect: a compiled law's body, seen
+      through `Elim` or the BPLAN `Body` op on Marduk, shows those
+      constants quoted, as on v1.
+      Not fixed: the legacy evaluator (`GALLOWGLASS_BACKEND=legacy`)
+      normalises a law's body as a value (`bplan.bevaluate`), the same
+      fault by another route; the test's `forced_first` cases are
+      strict `xfail` there.
+
 D1–D4 above were the IDE-tooling prerequisites that landed
 back-to-back in support of the new `bootstrap/mcp_server.py` (PR #74) —
 a stdio MCP server exposing `compile_snippet`, `infer_type`,
